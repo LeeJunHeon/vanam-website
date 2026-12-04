@@ -5,5 +5,12 @@
   "order": 16,
   "home": 10,
   "name": "Aluminium Nitride",
-  "name_ko": "질화 알루미늄"
+  "name_ko": "질화 알루미늄",
+  "band2Title": "Target Specifications",
+  "targetImg": "target.webp",
+  "band2Specs": [
+    "Target Material : Aluminium (Al)",
+    "Purity : 99.99%",
+    "Diameter : 3”"
+  ]
 }

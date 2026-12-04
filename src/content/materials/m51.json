@@ -4,5 +4,12 @@
   "formula": "BaTiO₃",
   "order": 51,
   "name": "Barium Titanate",
-  "name_ko": "티탄산 바륨"
+  "name_ko": "티탄산 바륨",
+  "band2Title": "Target Specifications",
+  "targetImg": "target.webp",
+  "band2Specs": [
+    "Target Material : Barium Titanate (BTO)",
+    "Purity : 99.9%",
+    "Diameter : 2”, 3”"
+  ]
 }

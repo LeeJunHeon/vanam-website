@@ -15,7 +15,8 @@
     "fig-3.webp",
     "fig-4.webp",
     "fig-5.webp",
-    "fig-6.webp"
+    "fig-6.webp",
+    "fig-7.webp"
   ],
   "filmSpecs": [
     "Film-coated by RF magnetron sputtering under vacuum < 1.0 × 10⁻⁶ Torr",
@@ -23,6 +24,7 @@
     "Thickness : 57.39 nm",
     "Refractive Index (n) : 1.66 (@ 587 nm)",
     "Extinction Coefficient (k) : < 1E-6 (@ 587 nm)",
+    "RMS Roughness : 0.654 nm",
     "Applications : Gate Dielectrics, Surface Passivation, Optical Coatings, Diffusion Barriers"
   ],
   "band2Title": "Target Specifications",

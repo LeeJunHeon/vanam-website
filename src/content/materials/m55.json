@@ -10,7 +10,11 @@
     "Substrate: Si (100)",
     "Thickness : 35.92 nm",
     "Film Resistivity : 203 µΩ·cm",
+    "RMS Roughness : 0.480 nm",
     "Applications : Diffusion Barriers, Electrodes, Thin-Film Resistors, Capacitor Anodes"
+  ],
+  "figs": [
+    "fig-1.webp"
   ],
   "band2Title": "Target Specifications",
   "targetImg": "target.webp",

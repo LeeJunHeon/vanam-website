@@ -14,6 +14,7 @@
     "Thickness : 50 nm",
     "Refractive Index (n) : 2.12 (@ 587 nm)",
     "Extinction Coefficient (k) : < 1E-6 (@ 587 nm)",
+    "RMS Roughness : 0.546 nm",
     "Applications : Hole-Transport Layers, Electrochromic Devices, Gas Sensors, p-Type Oxide Electronics"
   ],
   "band2Title": "Target Specifications",
@@ -23,7 +24,8 @@
     "Diameter : 3”"
   ],
   "figs": [
-    "fig-1.webp"
+    "fig-1.webp",
+    "fig-2.webp"
   ],
   "targetImg": "target.webp"
 }
