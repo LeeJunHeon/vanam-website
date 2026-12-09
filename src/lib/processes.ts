@@ -12,6 +12,7 @@ import {
   materialLabel,
   PRODUCT_MAT_FILTER as PRODUCT_MAT_FILTER_RAW,
   EVAPORATOR_ONLY,
+  QUOTE_FORM_EXCLUDED,
 } from './material-value.js';
 import {
   DELIVERY_METHODS as DELIVERY_METHODS_RAW,
@@ -59,6 +60,8 @@ function fromLibrary(system: 'sputter' | 'ald', pick: (value: string) => boolean
   for (const m of LIBRARY) {
     if (m.system !== system) continue;
     const value = materialValue(m.formula);
+    // 견적 폼에서 뺀 물질(OMO 등 — 이유는 material-value.js QUOTE_FORM_EXCLUDED 주석). 라이브러리에는 그대로 있다.
+    if (QUOTE_FORM_EXCLUDED.includes(value)) continue;
     if (!pick(value)) continue;
     if (seen.has(value)) continue; // 같은 방식 안에 같은 화학식이 둘이면 하나만 (선택지 중복 방지)
     seen.add(value);
@@ -108,10 +111,13 @@ export const PROCESSES: ProcessDef[] = PROCESSES_RAW.map((p) => ({
 }));
 
 // 측정 공정 (별도 섹션 · 선택 사항). 물질·값 없음.
+// 12-09 개선안: 9종만 남긴다(박막·물질 분석). 소자 측정(I–V·C–V·Pulse·Ferroelectric·Piezoelectric·Hall·PPMS)은
+// 선택지에서 뺐다 — 필요하면 폼의 '기타 (직접 입력)'(measureOther)에 적는다.
+// 과거 접수 건에 저장된 이름(I–V 등)은 조회·요청서가 저장값 그대로 보여 준다(이 목록과 무관).
 export const MEASUREMENTS: ProcessDef[] = [
   { name: 'SheetResistance', unit: null, materials: [], isMeasurement: true },
   { name: 'Ellipsometer', unit: null, materials: [], isMeasurement: true },
-  // Technology '분석·측정' 12종(물질 7 + 소자 5)을 선택지로 그대로 노출 — analysis 컬렉션 표기와 동일
+  // Technology '분석·측정'의 물질 분석 7종 — analysis 컬렉션 표기와 동일
   { name: 'SEM (include EDS)', unit: null, materials: [], isMeasurement: true },
   { name: 'TEM (include EDS)', unit: null, materials: [], isMeasurement: true },
   { name: 'XRD', unit: null, materials: [], isMeasurement: true },
@@ -119,13 +125,6 @@ export const MEASUREMENTS: ProcessDef[] = [
   { name: 'UPS', unit: null, materials: [], isMeasurement: true },
   { name: 'AFM', unit: null, materials: [], isMeasurement: true },
   { name: 'Raman', unit: null, materials: [], isMeasurement: true },
-  { name: 'I–V', unit: null, materials: [], isMeasurement: true },
-  { name: 'C–V', unit: null, materials: [], isMeasurement: true },
-  { name: 'Pulse', unit: null, materials: [], isMeasurement: true },
-  { name: 'Ferroelectric', unit: null, materials: [], isMeasurement: true },
-  { name: 'Piezoelectric', unit: null, materials: [], isMeasurement: true },
-  { name: 'Hall', unit: null, materials: [], isMeasurement: true },
-  { name: 'PPMS', unit: null, materials: [], isMeasurement: true },
 ];
 
 // 제품 ID(products/*.json 파일명) → 물질 소재 분류 매핑.

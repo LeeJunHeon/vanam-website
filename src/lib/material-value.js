@@ -149,11 +149,24 @@ export function formProcessFor(system, material) {
 }
 
 /**
+ * 견적 폼 선택지에서 빼는 value — 소재 라이브러리(상세 페이지·메타 설명)에는 그대로 두고, 견적 폼 물질 드롭다운에만 없다.
+ *   OMO(산화물-금속-산화물 다층막): 한 물질이 아니라 여러 층의 조합이라, 공정 시퀀스에서 층마다 물질을 골라 적는다
+ *   (12-09 개선안 — 'OMO' 하나를 고르면 어떤 층을 몇 nm 로 쌓을지가 빠진 채 접수됐다).
+ * 쓰는 곳: processes.ts 파생(fromLibrary)이 건너뛴다 · quoteParams 가 프리필 파라미터를 붙이지 않는다.
+ * 과거 접수 건에 저장된 'OMO' 는 조회·요청서가 저장값 그대로 보여 준다(여기는 새 선택지에만 영향).
+ * scripts/check-material-values.mjs 가 "라이브러리에 실재 · 파생 옵션에 없음 · CTA 에 프리필 없음"을 확인한다.
+ */
+export const QUOTE_FORM_EXCLUDED = /** @type {readonly string[]} */ (Object.freeze(['OMO']));
+
+/**
  * 견적 폼으로 보내는 CTA 링크의 쿼리·해시.
+ * 견적 폼 선택지에서 뺀 물질(QUOTE_FORM_EXCLUDED)은 ?material=&system= 없이 '#quote' 만 —
+ * 드롭다운에 없는 값을 넘기면 프리필이 조용히 실패하는 링크가 되기 때문이다.
  * @param {string} system 'sputter' | 'ald'
  * @param {string} formula 라이브러리 표기 화학식
  */
 export function quoteParams(system, formula) {
+  if (QUOTE_FORM_EXCLUDED.includes(materialValue(formula))) return '#quote';
   return `?material=${encodeURIComponent(materialValue(formula))}&system=${encodeURIComponent(system)}#quote`;
 }
 

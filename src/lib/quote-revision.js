@@ -32,6 +32,9 @@ export function formFromDetails(dj, locale) {
     })),
     measurements: Array.isArray(dj.measures) ? dj.measures.map(str) : [],
     sampleCount: dj.sampleCount,
+    // 12-09 — 총 진행 횟수·분석 기타. 옛 접수 건에는 키가 없다: totalRuns 는 undefined 그대로(= 영향 없음), measureOther 는 ''.
+    totalRuns: dj.totalRuns,
+    measureOther: str(dj.measureOther),
     delivery: str(dj.delivery),
     substrateType: str(dj.substrateType),
     substrateSize: str(dj.substrateSize),

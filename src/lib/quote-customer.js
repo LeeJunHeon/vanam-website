@@ -13,7 +13,7 @@
 // ⚠️ 규칙은 DB 값으로 런타임에 판단한다. 실제 장비·레시피·기판 ID·단가를 코드에 적지 않는다.
 // ⚠️ 엔진(computeQuote)과 USD 표기(formatUsd)는 인자로 받는다 — node 테스트가 빌드 없이 쓰기 위해.
 import { mapFormToQuote, conv, parseThickness, REASON, QuoteMapError } from './quote-map.js';
-import { SUBSTRATE_GRADES, GRADED_SUBSTRATES, displayName } from './quote-fields.js';
+import { SUBSTRATE_GRADES, GRADED_SUBSTRATES, TOTAL_RUNS_MAX, displayName } from './quote-fields.js';
 import { materialLabel } from './material-value.js';
 
 /** 입력 오류 목록은 앞에서 이만큼만 돌려준다(단계가 아주 많은 요청에서 응답이 커지지 않게). */
@@ -49,6 +49,7 @@ const TEXT = {
     thickness: (n) => `${n}단계 두께를 숫자로 입력해 주세요.`,
     minutes: (n) => `${n}단계 시간을 숫자로 입력해 주세요.`,
     grade: '기판 등급(Test / Prime)을 선택해 주세요.',
+    runs: '총 진행 횟수를 1 이상의 숫자로 입력해 주세요.',
     step: (n, p, m) => `${n}단계 ${p}${m ? ` ${m}` : ''}`,
     measure: (m) => `분석: ${m}`,
     substrate: (t, s, g) => `기판: ${[t, s, g].filter(Boolean).join(' ')}`,
@@ -56,6 +57,7 @@ const TEXT = {
     typeOther: '기타 종류',
     size2: '2 inch 이하·조각',
     manySamples: (n) => `샘플 수량 ${n}개 이상`,
+    manyRuns: (n) => `총 진행 횟수 ${n}회`,
     size: '공정 단계가 많아 담당자가 직접 계산합니다',
     pricing: '가격 자료 확인',
     inputStep: (n) => `${n}단계 입력 확인`,
@@ -71,6 +73,7 @@ const TEXT = {
     thickness: (n) => `Enter the thickness for step ${n} as a number.`,
     minutes: (n) => `Enter the time for step ${n} as a number.`,
     grade: 'Select the substrate grade (Test / Prime).',
+    runs: 'Enter the total number of runs (1 or more).',
     step: (n, p, m) => `Step ${n} ${p}${m ? ` ${m}` : ''}`,
     measure: (m) => `Analysis: ${m}`,
     substrate: (t, s, g) => `Substrate: ${[t, s, g].filter(Boolean).join(' ')}`,
@@ -78,6 +81,7 @@ const TEXT = {
     typeOther: 'other type',
     size2: '≤2 inch / piece',
     manySamples: (n) => `${n} or more samples`,
+    manyRuns: (n) => `${n} total runs`,
     size: 'Many process steps — our team will calculate this quote',
     pricing: 'Pricing data review',
     inputStep: (n) => `Check the input for step ${n}`,
@@ -93,6 +97,32 @@ export const prettyFormula = (s) => String(s ?? '').replace(/(?<=[A-Za-z)])(\d+)
 
 const isInt = (v) => typeof v === 'number' && Number.isInteger(v);
 const isActive = (v) => v === true || v === 1 || v === '1';
+
+/**
+ * 샘플 수량 판정(12-09 — 폼이 글자 입력으로 바뀌었다).
+ *   'empty' — 비었다 → 입력 오류(지금처럼)
+ *   'count' — 1 이상의 정수로 읽힌다('5' · 5) → 지금과 같은 계산
+ *   'bad'   — 0·음수 정수 → 입력 오류(지금처럼)
+ *   'text'  — 값은 있는데 정수가 아니다('1X1cm 2개, 4인치 1장' · '2.5') → 담당자 확인(금액 계산·저장 안 함)
+ * @param {unknown} v @returns {'empty'|'count'|'bad'|'text'}
+ */
+export function sampleKind(v) {
+  const n = conv(v);
+  if (n === null) return 'empty';
+  if (isInt(n)) return n >= 1 ? 'count' : 'bad';
+  return 'text';
+}
+
+/**
+ * 총 진행 횟수(12-09). 키가 없거나 null 이면 1(옛 접수 건·옛 화면 — 영향 없음).
+ * 1~999 정수가 아니면 null(입력 오류). 폼은 숫자 칸이라 글자('3')로도 온다.
+ * @param {unknown} v @returns {number|null}
+ */
+export function totalRunsValue(v) {
+  if (v === undefined || v === null) return 1;
+  const n = conv(v);
+  return isInt(n) && n >= 1 && n <= TOTAL_RUNS_MAX ? n : null;
+}
 
 /**
  * 회수 계획 — 지금은 1회 투입 장수 표가 없어서 샘플 수량만 본다.
@@ -154,8 +184,10 @@ export function addDays(ymd, n) {
 export function validateForm(form, T) {
   const errs = [];
   const steps = Array.isArray(form?.steps) ? form.steps : [];
-  const n = conv(form?.sampleCount);
-  if (!(isInt(n) && n >= 1)) errs.push({ field: 'sampleCount', message: T.samples });
+  // 글자 샘플 수량('1X1cm 2개')은 오류가 아니다 — estimateForCustomer 가 담당자 확인으로 돌린다
+  const sk = sampleKind(form?.sampleCount);
+  if (sk === 'empty' || sk === 'bad') errs.push({ field: 'sampleCount', message: T.samples });
+  if (totalRunsValue(form?.totalRuns) === null) errs.push({ field: 'totalRuns', message: T.runs });
   if (steps.length === 0) errs.push({ field: 'process', message: T.noSteps });
   steps.forEach((s, i) => {
     const no = i + 1;
@@ -182,7 +214,8 @@ export function validateForm(form, T) {
  * @typedef {{code:'samples', min?: number}
  *   | {code:'substrate', type:string, size:string, grade:string, status:'none'|'ambiguous'}
  *   | {code:'step', step:number, process:string, material:string, reason:string}
- *   | {code:'measure', name:string}
+ *   | {code:'measure', name:string, other?: true}
+ *   | {code:'runs', count:number}
  *   | {code:'pricing', engineStatus:string}
  *   | {code:'size', what:'items'|'layers', count:number, max:number}
  *   | {code:'input', step?:number, field:string}} ManualEntry
@@ -211,7 +244,9 @@ export function manualLabel(e, locale) {
     case 'substrate': return T.substrate(...substrateParts(e, T));
     // 공정·분석 이름은 표시용 띄어쓰기(SheetResistance → Sheet Resistance) — 폼·요청서와 같은 함수
     case 'step': return T.step(e.step, displayName(e.process), prettyFormula(materialLabel(e.material)));
-    case 'measure': return T.measure(displayName(e.name));
+    // other = 분석 '기타 (직접 입력)' — 고객이 쓴 글자 그대로(표시용 띄어쓰기를 넣지 않는다)
+    case 'measure': return T.measure(e.other ? String(e.name ?? '') : displayName(e.name));
+    case 'runs': return T.manyRuns(e.count);
     case 'pricing': return T.pricing;
     case 'size': return T.size;
     case 'input':
@@ -236,7 +271,8 @@ export function manualLabelAdmin(e) {
     case 'substrate':
       return `${T.substrate(...substrateParts(e, T))} — ${e.status === 'ambiguous' ? '같은 사양 원가가 다름' : '목록에 없음'}`;
     case 'step': return `${T.step(e.step, displayName(e.process), prettyFormula(materialLabel(e.material)))} — ${REASON[e.reason] ?? e.reason}`;
-    case 'measure': return `${T.measure(displayName(e.name))} — 가격 자료 없음`;
+    case 'measure': return `${T.measure(e.other ? String(e.name ?? '') : displayName(e.name))} — ${e.other ? '기타(직접 입력)' : '가격 자료 없음'}`;
+    case 'runs': return `${T.manyRuns(e.count)} — 시퀀스 반복 진행`;
     case 'pricing': return `${T.pricing} — 엔진 상태: ${e.engineStatus}`;
     case 'size':
       return `자동 계산 한도 초과 — ${e.what === 'layers' ? '층' : '품목'} ${e.count}개(최대 ${e.max}) · 편집기에서 품목을 묶어 입력`;
@@ -268,7 +304,6 @@ export function estimateForCustomer({ form, priceDb, computeQuote, formatUsd, us
   const errors = validateForm(form, T);
   if (errors.length) return { customer: { kind: 'invalid', errors }, debug: { flags: { stage: 'validate' }, errors } };
 
-  const sampleCount = /** @type {number} */ (conv(form.sampleCount));
   /** @type {ManualEntry[]} */
   const manual = [];
   const seen = new Set();
@@ -276,10 +311,21 @@ export function estimateForCustomer({ form, priceDb, computeQuote, formatUsd, us
     const key = JSON.stringify(entry);
     if (!seen.has(key)) { seen.add(key); manual.push(entry); }
   };
+  // 금액을 계산·저장하지 않고 담당자 확인으로 넘기는 사유가 있는가(범위 초과 단계와 같은 원칙)
+  let noAuto = false;
 
-  // 회수
-  const runsPlan = planRuns(sampleCount, L.sampleManualMin);
+  // 샘플 수량 — 정수면 지금과 같고, 글자('1X1cm 2개, 4인치 1장')면 담당자 확인('샘플 수량 확인')
+  const sampleIsText = sampleKind(form.sampleCount) === 'text';
+  const sampleCount = sampleIsText ? null : /** @type {number} */ (conv(form.sampleCount));
+  if (sampleIsText) { addManual({ code: 'input', field: 'sampleCount' }); noAuto = true; }
+
+  // 회수 — 글자 샘플 수량이면 회수 판정을 하지 않는다(이미 담당자 확인)
+  const runsPlan = sampleCount === null ? { runs: 1, manual: false } : planRuns(sampleCount, L.sampleManualMin);
   if (runsPlan.manual) addManual({ code: 'samples', min: L.sampleManualMin });
+
+  // 총 진행 횟수(12-09) — 2 이상이면 담당자 확인. 1이거나 키가 없으면(옛 건) 영향 없다.
+  const totalRuns = /** @type {number} */ (totalRunsValue(form.totalRuns));
+  if (totalRuns >= 2) { addManual({ code: 'runs', count: totalRuns }); noAuto = true; }
 
   // 자동 계산 범위를 넘는 두께·시간 → 그 단계는 담당자 확인(엔진도 돌리지 않는다 — 터무니없는 금액을 저장하지 않게)
   let overLimit = false;
@@ -313,7 +359,8 @@ export function estimateForCustomer({ form, priceDb, computeQuote, formatUsd, us
   // 품목 15개·층 100개(엑셀 V3 한도)를 넘으면 자동 계산하지 않고 담당자 확인으로 돌린다. 다른 변환 오류는 그대로 던진다.
   let mapped = null;
   try {
-    mapped = mapFormToQuote(form, priceDb.recipes, { margin: '기본', runs: runsPlan.runs, substrateId });
+    // 글자 샘플 수량은 장수로 넘기지 않는다(기판 투입 장수 자리에 글자가 들어가지 않게 — 어차피 계산하지 않는다)
+    mapped = mapFormToQuote(sampleIsText ? { ...form, sampleCount: null } : form, priceDb.recipes, { margin: '기본', runs: runsPlan.runs, substrateId });
   } catch (e) {
     if (!(e instanceof QuoteMapError) || (e.code !== 'too_many_items' && e.code !== 'too_many_layers')) throw e;
     addManual({ code: 'size', what: e.code === 'too_many_layers' ? 'layers' : 'items', count: Number(e.detail?.count), max: Number(e.detail?.max) });
@@ -324,8 +371,11 @@ export function estimateForCustomer({ form, priceDb, computeQuote, formatUsd, us
     if (e.kind === 'measurement') addManual({ code: 'measure', name: e.process });
     else addManual({ code: 'step', step: e.step, process: e.process, material: e.material, reason: e.kind });
   }
+  // 분석 '기타 (직접 입력)' — 분석 항목 하나로 보고 기존 분석과 같은 담당자 확인
+  const measureOther = String(form.measureOther ?? '').trim();
+  if (measureOther) addManual({ code: 'measure', name: measureOther, other: true });
 
-  const result = mapped?.items.length && !overLimit ? computeQuote(priceDb, { items: mapped.items, layers: mapped.layers }) : null;
+  const result = mapped?.items.length && !overLimit && !noAuto ? computeQuote(priceDb, { items: mapped.items, layers: mapped.layers }) : null;
   // 입력은 검증했으니 남은 엔진 오류는 가격 자료 쪽이다
   if (result && result.status !== '정상') addManual({ code: 'pricing', engineStatus: String(result.status) });
 
@@ -356,7 +406,8 @@ export function estimateForCustomer({ form, priceDb, computeQuote, formatUsd, us
     extras: mapped?.extras ?? [],
     manual,
     flags: {
-      samples: { count: sampleCount, runs: runsPlan.runs, manualAtOrAbove: L.sampleManualMin, manual: runsPlan.manual },
+      samples: { count: sampleCount, text: sampleIsText, runs: runsPlan.runs, manualAtOrAbove: L.sampleManualMin, manual: runsPlan.manual },
+      totalRuns,
       substrate: { ...substrate, row: undefined, chosen: substrateId },
     },
   };

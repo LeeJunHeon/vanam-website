@@ -184,6 +184,61 @@ const REQ_KO = { company: '테스트대학', name: '홍길동', phone: '010-0000
   eq('영문 요청서(웨이퍼): 한글 0자 · 1 box · 다이싱 불필요', [hangulOf(w), w.includes('>1 box<'), w.includes('Dicing: Not required')], ['', true, true]);
 }
 
+// ── ④-b 12-09 개선안: 샘플 발송일 · 총 진행 횟수 · 분석 기타 · 기타 조건 열(4열/5열) · 긴 샘플 수량 ─────────────
+{
+  const SAMPLE40 = '1X1cm 2개, 4인치 1장, 6인치 웨이퍼 3장 및 조각 시편 다수 포함';  // 40자 안팎의 글자 샘플 수량
+  const NEW = { ...DJ, seq: DJ.seq.map((x) => ({ ...x, etc: '' })), completionDate: undefined, sampleShipDate: '12월 20일',
+    totalRuns: 3, measureOther: '소자, 전극', sampleCount: SAMPLE40 };
+  delete NEW.completionDate;
+  const d = requestDocFrom({ lang: 'ko', draft: true, date: '2026-12-09', requester: REQ_KO, product: '금속 박막', dj: NEW, sizeMap: SIZE, deliveryMap: DELIV_KO });
+  eq('새 건: 오른쪽 칸 = 샘플 발송 + 값 · 샘플 수량 글자 그대로', [d.dueLabel, d.due, d.qty], ['샘플 발송', '12월 20일', SAMPLE40]);
+  eq('새 건: 정보 칸 — 총 진행 횟수는 분석 요청 앞 · 분석에 기타 합침', d.info, [
+    ['기 판', 'Silicon / 4 inch / Prime'], ['박막 증착 여부', '있음 — SiO2 300 nm'], ['총 진행 횟수', '3회'], ['분석 요청', 'XPS, XRD, 기타: 소자, 전극'], ['주의사항 및 요청사항', '요청 <메모>']]);
+  const h = buildRequestHtml({ ...d, logoUrl: LOGO });
+  eq('새 건 HTML: 샘플 발송 라벨·값 · 완료 희망 라벨 없음', [has(h, '>샘플 발송<', '>12월 20일<'), h.includes('완료 희망')], [true, false]);
+  const items = /<table class="box items">([\s\S]*?)<\/table>/.exec(h)?.[1] ?? '';
+  eq('새 건 HTML: 기타 조건이 모두 비었으면 공정 표 4열(기타 조건 열 없음)', [(items.match(/<col /g) ?? []).length, (items.match(/<th>/g) ?? []).length, items.includes('기타 조건'),
+    ((/<tbody>[\s\S]*?<tr[^>]*>([\s\S]*?)<\/tr>/.exec(items)?.[1] ?? '').match(/<td/g) ?? []).length], [4, 4, false, 4]);
+  // 4열 표 폭 = 5열 표 폭(합친 열이 '두께 · 시간' 열) — 마지막 열 % = 옛 표의 4·5열 % 합
+  const pcts = (x) => [...x.matchAll(/<col style="width:([\d.]+)%">/g)].map((m) => Number(m[1]));
+  const old5 = /<table class="box items">([\s\S]*?)<\/table>/.exec(buildRequestHtml({ ...requestDocFrom({ lang: 'ko', date: '2026-10-01', requester: REQ_KO, dj: DJ }), logoUrl: LOGO }))?.[1] ?? '';
+  const [p4, p5] = [pcts(items), pcts(old5)];
+  eq('4열 표: 앞 3열은 5열 표와 같고, 마지막 열 = 두께·시간 + 기타 조건 폭', [p4.slice(0, 3), Math.abs(p4[3] - (p5[3] + p5[4])) < 0.01, p5.length], [p5.slice(0, 3), true, 5]);
+  eq('새 건 HTML: 정보 칸 총 진행 횟수 · 분석 기타', has(h, '>총 진행 횟수<', '>3회<', 'XPS, XRD, 기타: 소자, 전극'), true);
+  // 샘플 수량 칸(좁은 O..P) — 넘치지 않게 칸 안 줄바꿈(.pre) · 글자를 줄이는 .fitw 가 아니다
+  const sampleTd = new RegExp(`<td class="([^"]*)">${SAMPLE40}</td>`).exec(h)?.[1] ?? '';
+  eq('새 건 HTML: 샘플 수량 칸은 줄바꿈 칸(pre) — fitw·nowrap 아님', [sampleTd.split(' ').includes('pre'), sampleTd.includes('fitw'), sampleTd.includes('fit ')], [true, false, false]);
+  eq('STYLE: .pre 는 줄바꿈(pre-line) · 칸 글자는 낱말 단위 접힘', [/\.pre\{white-space:pre-line\}/.test(STYLE), /td,th\{[^}]*overflow-wrap:anywhere/.test(STYLE)], [true, true]);
+
+  // 발송일 칸이 비었어도(키는 있음) 새 라벨 — 옛 완료 희망일로 되돌아가지 않는다
+  eq('새 건: 발송일 빈 값 → 샘플 발송 라벨 + 빈 값', [requestDocFrom({ lang: 'ko', date: '2026-12-09', dj: { ...NEW, sampleShipDate: '' } }).dueLabel,
+    requestDocFrom({ lang: 'ko', date: '2026-12-09', dj: { ...NEW, sampleShipDate: '' } }).due], ['샘플 발송', '']);
+  // 체크 없이 기타만
+  eq('분석: 체크 없이 기타만 있어도 줄', requestDocFrom({ lang: 'ko', date: '2026-12-09', dj: { ...NEW, measures: [] } }).info.find(([l]) => l === '분석 요청'), ['분석 요청', '기타: 소자, 전극']);
+
+  // 옛 건 — completionDate · etc 값 · I–V 등 · totalRuns 없음: 지금처럼(지어내는 줄 없음)
+  const OLD = { ...DJ, measures: ['I–V', 'PPMS', 'Hall'] };
+  const o = requestDocFrom({ lang: 'ko', id: 'INQ-OLD', date: '2026-10-01', requester: REQ_KO, product: '금속 박막', dj: OLD, sizeMap: SIZE, deliveryMap: DELIV_KO });
+  eq('옛 건: 완료 희망 라벨 + completionDate · 총 진행 횟수 줄 없음 · 옛 분석 이름 그대로', [o.dueLabel, o.due, o.info.some(([l]) => l === '총 진행 횟수'),
+    o.info.find(([l]) => l === '분석 요청')], ['완료 희망', '2026-11-01', false, ['분석 요청', 'I–V, PPMS, Hall']]);
+  const ho = buildRequestHtml({ ...o, logoUrl: LOGO });
+  const oItems = /<table class="box items">([\s\S]*?)<\/table>/.exec(ho)?.[1] ?? '';
+  eq('옛 건 HTML: 기타 조건 값이 있으면 5열 그대로 · 완료 희망 라벨', [(oItems.match(/<col /g) ?? []).length, oItems.includes('<th>기타 조건</th>'), oItems.includes('>400 °C<'), ho.includes('>완료 희망<')],
+    [5, true, true, true]);
+  const oldNoEtc = requestDocFrom({ lang: 'ko', date: '2026-10-01', dj: { ...DJ, seq: NEW.seq } });
+  const noEtcItems = /<table class="box items">([\s\S]*?)<\/table>/.exec(buildRequestHtml({ ...oldNoEtc, logoUrl: LOGO }))?.[1] ?? '';
+  eq('옛 건(기타 조건 모두 빈 값): 4열 · 라벨은 완료 희망', [(noEtcItems.match(/<th>/g) ?? []).length, oldNoEtc.dueLabel], [4, '완료 희망']);
+
+  // 영문
+  const e = requestDocFrom({ lang: 'en', draft: true, date: '2026-12-09', requester: { name: 'Jane' }, product: 'Metals',
+    dj: { ...NEW, measureOther: 'device', sampleCount: 'two 1x1 cm pieces', sampleShipDate: 'December 20', notes: 'n', preFilmNote: 'SiO2' }, sizeMap: SIZE, deliveryMap: { direct: 'In-person delivery' } });
+  const he = buildRequestHtml({ ...e, logoUrl: LOGO });
+  eq('영문 새 건: Ship date · Total runs 3 · Other: device · 한글 0자', [e.dueLabel, e.info.find(([l]) => l === 'Total runs'), e.info.find(([l]) => l === 'Analysis'), hangulOf(he)],
+    ['Ship date', ['Total runs', '3'], ['Analysis', 'XPS, XRD, Other: device'], '']);
+  const eo = requestDocFrom({ lang: 'en', date: '2026-10-01', dj: DJ });
+  eq('영문 옛 건: Target date 라벨', eo.dueLabel, 'Target date');
+}
+
 {
   // 공정·분석 이름 표시(10-12) — 붙여 쓴 영문만 띄어 쓴다. 저장값(dj)은 그대로.
   eq('displayName: 붙여 쓴 영문만 띄어쓰기', ['SheetResistance', 'PlasmaCleaning (In-situ)', 'PlasmaTreatment (Ex-situ)', 'XPS', 'PPMS', 'SEM (include EDS)', 'I–V', 'Sputter', 'ALD', 'HfO2', 'ZnO', 'TiN', 'In2O3', '', null].map(displayName),

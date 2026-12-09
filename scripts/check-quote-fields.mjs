@@ -75,6 +75,18 @@ const CASES = [
   ['등급 소문자 prime', JSON.stringify({ v: 1, delivery: 'purchase', substrateGrade: 'prime' }), 'invalid_grade'],
   ['등급 X', JSON.stringify({ v: 1, delivery: 'purchase', substrateGrade: 'X' }), 'invalid_grade'],
   ['등급이 숫자', JSON.stringify({ v: 1, delivery: 'purchase', substrateGrade: 1 }), 'invalid_grade'],
+  // 총 진행 횟수(12-09) — 키가 있을 때만 1~999 정수(Number). 키가 없으면 통과(옛 클라이언트)
+  ['총 진행 횟수 키 없음(옛 화면)', JSON.stringify({ v: 1, delivery: 'direct', completionDate: '3주 이내' }), null],
+  ['총 진행 횟수 1', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: 1 }), null],
+  ['총 진행 횟수 999', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: 999 }), null],
+  ['총 진행 횟수 0', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: 0 }), 'invalid_runs'],
+  ['총 진행 횟수 1000', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: 1000 }), 'invalid_runs'],
+  ['총 진행 횟수 -2', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: -2 }), 'invalid_runs'],
+  ['총 진행 횟수 2.5', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: 2.5 }), 'invalid_runs'],
+  ['총 진행 횟수 글자 "3"', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: '3' }), 'invalid_runs'],
+  ['총 진행 횟수 null', JSON.stringify({ v: 1, delivery: 'direct', totalRuns: null }), 'invalid_runs'],
+  ['새 형식 전체(글자 샘플 수량 · 발송일 · 분석 기타)', JSON.stringify({ v: 1, delivery: 'direct', sampleCount: '1X1cm 2개, 4인치 1장', totalRuns: 2,
+    measureOther: '소자', sampleShipDate: '12월 20일', preFilm: false, preFilmNote: '', seq: [{ step: 1, process: 'Sputter', material: 'Ti', value: '10', unit: 'nm', etc: '' }] }), null],
 ];
 let caseBad = 0;
 for (const [label, input, expected] of CASES) {

@@ -11,19 +11,21 @@
 //
 // 검사 4종:
 //   ① BASELINE(개편 직전 하드코딩 목록)의 모든 value 가 파생 결과에 바이트 단위로 존재
-//   ② 라이브러리 소재 중 옵션에 못 들어간 것 0
+//   ② 라이브러리 소재 중 옵션에 못 들어간 것 = 견적 폼 제외 목록(QUOTE_FORM_EXCLUDED)에 적힌 것뿐
 //   ③ 파생 value 중복 없음 (같은 방식 안에서)
 //   ④ VALUE_EXCEPTIONS 에 죽은 항목 없음 (정규화만으로 충분한데 예외로 적어둔 것)
 //      + LEGACY_ALIASES(옛 링크 별칭): 현재 소재와 안 겹침 · 가리키는 value 가 옵션에 존재 · materialValue 가 그대로 반환
 //   ⑤ CTA↔필터 정합: 소재의 CTA 가 향하는 제품 페이지의 필터가 그 소재의 분류를 통과시킨다
 //   ⑥ Evaporator 전용(EVAPORATOR_ONLY): 라이브러리에 sputter 로 실재 · Sputter 선택지에 없음 ·
 //      프리필 규칙(formProcessFor)이 Evaporator 로 보냄 · 나머지 소재는 기본 공정 그대로
+//   ⑦ 견적 폼 제외(QUOTE_FORM_EXCLUDED, 12-09 OMO): 라이브러리에 실재 · 파생 옵션에 없음 ·
+//      그 소재의 견적 링크(quoteParams)에 프리필 파라미터가 없음(빌드 결과가 있으면 소재 페이지 HTML 도 본다)
 // 사용: node scripts/check-material-values.mjs [--dump]   (--dump = 파생 옵션 전수 표 출력)
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // 파생에 쓰는 함수 그대로 가져온다 — 검증이 별도 규칙을 다시 구현하면 게이트가 아니라 사본이 된다.
-import { materialValue, materialSortKey, VALUE_EXCEPTIONS, MERGED_FORMS, LEGACY_ALIASES, DISPLAY_LABELS, materialLabel, CATEGORY_TO_PRODUCT, PRODUCT_MAT_FILTER, SYSTEM_TO_PROCESS, EVAPORATOR_ONLY, formProcessFor } from '../src/lib/material-value.js';
+import { materialValue, materialSortKey, VALUE_EXCEPTIONS, MERGED_FORMS, LEGACY_ALIASES, DISPLAY_LABELS, materialLabel, CATEGORY_TO_PRODUCT, PRODUCT_MAT_FILTER, SYSTEM_TO_PROCESS, EVAPORATOR_ONLY, formProcessFor, QUOTE_FORM_EXCLUDED, quoteParams } from '../src/lib/material-value.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MAT_DIR = join(ROOT, 'src/content/materials');
@@ -45,19 +47,21 @@ const BASELINE = {
 // 폼 공정 이름 ↔ 라이브러리 system — material-value.js 의 SYSTEM_TO_PROCESS 를 뒤집어 쓴다(사본을 두지 않는다)
 const SYSTEMS = Object.fromEntries(Object.entries(SYSTEM_TO_PROCESS).map(([sys, proc]) => [proc, sys]));
 const isEvapOnly = (value) => EVAPORATOR_ONLY.includes(value);
+const isExcluded = (value) => QUOTE_FORM_EXCLUDED.includes(value);
 
 // ── 라이브러리 적재 (Astro 없이 파일에서 직접) ────────────────────────────
 const library = readdirSync(MAT_DIR)
   .filter((f) => f.endsWith('.json'))
   .map((f) => ({ id: f.replace(/\.json$/, ''), ...JSON.parse(readFileSync(join(MAT_DIR, f), 'utf8')) }));
 
-// processes.ts 의 fromLibrary() 와 같은 순서·중복·골라내기 규칙
+// processes.ts 의 fromLibrary() 와 같은 순서·중복·골라내기 규칙(견적 폼 제외 목록을 건너뛰는 것까지)
 function derive(system, pick = () => true) {
   const seen = new Set();
   const out = [];
   for (const m of library) {
     if (m.system !== system) continue;
     const value = materialValue(m.formula);
+    if (isExcluded(value)) continue;
     if (!pick(value)) continue;
     if (seen.has(value)) { out.push({ id: m.id, formula: m.formula, value, category: m.category, dup: true }); continue; }
     seen.add(value);
@@ -93,12 +97,15 @@ const optioned = new Set([...Object.values(derived).flat(), ...evapRouted].filte
 // 폼에 대응 공정이 없는 system 이 라이브러리에 생기면(예: evaporator 를 별도 system 으로 추가) 여기서 멈춘다.
 const orphanSystems = [...new Set(library.map((m) => m.system))].filter((s) => !Object.values(SYSTEMS).includes(s));
 if (orphanSystems.length) fail(`라이브러리에 대응 폼 공정이 없는 system: ${orphanSystems.join(', ')}`);
-const notInOptions = library.filter((m) => !optioned.has(m.id));
+// 빠져도 되는 것은 견적 폼 제외 목록(QUOTE_FORM_EXCLUDED)에 적힌 value 뿐이다 — 그 밖의 누락은 그대로 실패.
+const notInOptions = library.filter((m) => !optioned.has(m.id) && !isExcluded(materialValue(m.formula)));
+const excludedInLib = library.filter((m) => isExcluded(materialValue(m.formula)));
 if (notInOptions.length) {
-  fail(`옵션에 없는 라이브러리 소재 ${notInOptions.length}종: `
+  fail(`옵션에 없는 라이브러리 소재 ${notInOptions.length}종(제외 목록 밖): `
     + notInOptions.map((m) => `${m.id}/${m.formula}`).join(', '));
 } else {
-  console.log(`  ✓ 라이브러리 ${library.length}종 전부 옵션에 포함 (누락 0)`);
+  console.log(`  ✓ 라이브러리 ${library.length}종 중 ${library.length - excludedInLib.length}종 옵션에 포함`
+    + ` (빠진 것 = 제외 목록 ${excludedInLib.map((m) => `${m.id}/${m.formula}`).join(', ') || '없음'})`);
 }
 
 // ③ 같은 방식 안 중복
@@ -172,9 +179,11 @@ if (ctaMismatch.length) {
   fail(`CTA 가 향하는 제품 페이지의 필터가 그 분류를 막는다 ${ctaMismatch.length}건: ${ctaMismatch.join(', ')}`
     + ` (material-value.js 의 CATEGORY_TO_PRODUCT / PRODUCT_MAT_FILTER 를 맞출 것)`);
 } else {
-  const linked = library.filter((m) => CATEGORY_TO_PRODUCT[m.category]).length;
+  const toProduct = library.filter((m) => CATEGORY_TO_PRODUCT[m.category]);
+  const linked = toProduct.filter((m) => !isExcluded(materialValue(m.formula))).length;
   console.log(`  ✓ CTA↔필터 정합: 프리필 링크 ${linked}종 전부 해당 페이지 드롭다운에 존재`
-    + (linked < library.length ? ` (/contact 폴백 ${library.length - linked}종)` : ''));
+    + (toProduct.length > linked ? ` (견적 폼 제외 ${toProduct.length - linked}종은 프리필 없이 #quote — ⑦)` : '')
+    + (toProduct.length < library.length ? ` (/contact 폴백 ${library.length - toProduct.length}종)` : ''));
 }
 
 // ⑥ Evaporator 전용 물질 — Sputter 에서 빼서 Evaporator 로 보내는 목록이 살아 있는지
@@ -193,6 +202,46 @@ if (ctaMismatch.length) {
   if (wrongRoute.length) fail(`프리필 공정이 어긋난 소재 ${wrongRoute.length}종: ${wrongRoute.join(', ')}`);
   if (!dead.length && !leaked.length && !wrongRoute.length) {
     console.log(`  ✓ Evaporator 전용 ${EVAPORATOR_ONLY.length}종(${EVAPORATOR_ONLY.join(', ')}) — 라이브러리 실재 · Sputter 선택지에 없음 · 프리필 → Evaporator`);
+  }
+}
+
+// ⑦ 견적 폼 제외 — 라이브러리에 실재 · 파생 옵션(Sputter/ALD/Evaporator)에 없음 · 견적 링크에 프리필 파라미터 없음
+{
+  let exBad = 0;
+  const optionValues = new Set([...Object.values(derived).flat(), ...evapRouted].map((m) => m.value));
+  // 직접 파생(제외를 건너뛰지 않은 결과)과도 대조한다 — derive 가 이미 건너뛰므로 위 집합만 보면 항상 통과한다.
+  const libValues = new Set(library.map((m) => materialValue(m.formula)));
+  for (const v of QUOTE_FORM_EXCLUDED) {
+    if (!libValues.has(v)) { fail(`QUOTE_FORM_EXCLUDED '${v}' 가 라이브러리에 없다 — 목록에서 빼거나 라이브러리를 확인할 것`); exBad++; }
+    if (optionValues.has(v)) { fail(`QUOTE_FORM_EXCLUDED '${v}' 가 견적 폼 선택지에 남아 있다`); exBad++; }
+    for (const m of library.filter((x) => materialValue(x.formula) === v)) {
+      const q = quoteParams(m.system, m.formula);
+      if (/[?&](material|system)=/.test(q)) { fail(`${m.id}/${m.formula}: 견적 링크에 프리필 파라미터가 붙는다 → ${q}`); exBad++; }
+    }
+  }
+  // processes.ts 의 실제 파생 코드에도 같은 건너뛰기가 있는지(이 스크립트의 derive 사본만 고쳐진 채 통과하지 않게)
+  const procSrc = readFileSync(join(ROOT, 'src/lib/processes.ts'), 'utf8');
+  if (!/QUOTE_FORM_EXCLUDED\.includes\(value\)\)\s*continue/.test(procSrc)) {
+    fail('src/lib/processes.ts fromLibrary 가 QUOTE_FORM_EXCLUDED 를 건너뛰지 않는다'); exBad++;
+  }
+  // 빌드 결과가 있으면 소재 페이지 HTML 의 실제 링크도 본다(npm run verify 는 build 뒤에 돈다)
+  const DIST = join(ROOT, 'dist/client');
+  let scanned = 0;
+  if (existsSync(DIST)) {
+    const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name)) : e.name === 'index.html' ? [join(dir, e.name)] : []);
+    const pages = [join(DIST, 'materials'), join(DIST, 'ko/materials')].filter(existsSync).flatMap(walk);
+    for (const f of pages) {
+      const html = readFileSync(f, 'utf8');
+      scanned++;
+      for (const v of QUOTE_FORM_EXCLUDED) {
+        if (html.includes(`material=${encodeURIComponent(v)}&`)) { fail(`${f.slice(ROOT.length)}: '${v}' 프리필 링크가 남아 있다`); exBad++; }
+      }
+    }
+  }
+  if (!exBad) {
+    console.log(`  ✓ 견적 폼 제외 ${QUOTE_FORM_EXCLUDED.length}종(${QUOTE_FORM_EXCLUDED.join(', ')}) — 라이브러리 실재 · 선택지에 없음 · 견적 링크에 프리필 없음`
+      + (scanned ? ` (소재 페이지 ${scanned}개 HTML 확인)` : ' (빌드 결과 없음 — HTML 확인 생략)'));
   }
 }
 

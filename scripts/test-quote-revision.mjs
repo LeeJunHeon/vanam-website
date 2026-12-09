@@ -5,6 +5,7 @@ import {
   formFromDetails, defaultDocInfo, buildDoc, buildAutoRevision, customerQuoteView, VIEW_FORBIDDEN_KEYS, contactFor,
 } from '../src/lib/quote-revision.js';
 import { buildInquiryChatText, buildEstimateChatLine, ESTIMATE_LINE_MAX } from '../src/lib/chat-message.js';
+import { estimateForCustomer } from '../src/lib/quote-customer.js';
 
 let total = 0, failed = 0;
 function eq(label, got, want) {
@@ -55,8 +56,12 @@ const PROC = {
 };
 eq('formFromDetails: 공정 견적', formFromDetails(PROC, 'ko'), {
   steps: [{ process: 'Sputter', material: 'Ti', value: '10', unit: 'nm', etc: '' }, { process: 'Sputter', material: 'Pt', value: '45', unit: 'nm', etc: 'x' }],
-  measurements: ['XPS'], sampleCount: '3', delivery: 'direct', substrateType: 'Silicon', substrateSize: '4inch', substrateGrade: '', locale: 'ko',
+  // 12-09: measureOther 를 함께 넘긴다(옛 건은 ''). totalRuns 는 키가 없으면 undefined 그대로(JSON 비교에서 빠진다)
+  measurements: ['XPS'], sampleCount: '3', measureOther: '', delivery: 'direct', substrateType: 'Silicon', substrateSize: '4inch', substrateGrade: '', locale: 'ko',
 });
+eq('formFromDetails: 총 진행 횟수·분석 기타(12-09)', [formFromDetails({ ...PROC, totalRuns: 3, measureOther: '소자' }, 'ko').totalRuns,
+  formFromDetails({ ...PROC, totalRuns: 3, measureOther: '소자' }, 'ko').measureOther, 'totalRuns' in formFromDetails(PROC, 'ko') && formFromDetails(PROC, 'ko').totalRuns],
+  [3, '소자', undefined]);
 eq('formFromDetails: 등급·measures 없음 기본값', [formFromDetails({ seq: [] }, 'en').substrateGrade, formFromDetails({ seq: [] }, 'en').measurements, formFromDetails({ seq: [] }, 'fr').locale], ['', [], 'ko']);
 eq('formFromDetails: 웨이퍼 → null', formFromDetails({ wafer: { sku: 'x' }, seq: [] }, 'ko'), null);
 eq('formFromDetails: 깨진 값 → null', [formFromDetails(null, 'ko'), formFromDetails('text', 'ko'), formFromDetails([1], 'ko')], [null, null, null]);
@@ -108,6 +113,23 @@ const auto = (details, engine = fakeEngine, locale = 'ko') =>
   eq('invalid 여도 입력(items·layers)은 남긴다', inv.input?.items.length, 1);
   eq('엔진 오류 → manual pricing', auto({ ...PROC, measures: [] }, badEngine).manual, [{ code: 'pricing', engineStatus: '공정 입력 확인' }]);
   eq('비공정(웨이퍼) → null', auto({ wafer: { sku: 'x' } }), null);
+
+  // 12-09 — 접수 시 자동 견적이 [예상 견적 보기](estimateForCustomer)와 같은 판정인지
+  const fx = { formatUsd: () => '', usdRate: 1, today: '2026-01-10' };
+  const same = (details) => {
+    const a = auto(details);
+    const e = estimateForCustomer({ form: formFromDetails(details, 'ko'), priceDb: PRICE_DB, computeQuote: fakeEngine, ...fx });
+    return [a.kind, a.total, a.doc, a.result, a.manual, e.customer.kind, e.debug.manual];
+  };
+  const NEW = { ...PROC, measures: [], sampleShipDate: '12월 20일', totalRuns: 1, measureOther: '' };
+  eq("자동 견적: 샘플 '3'(글자) 새 형식 = 지금과 같은 estimate", [auto(NEW).kind, auto(NEW).total], [auto({ ...PROC, measures: [] }).kind, auto({ ...PROC, measures: [] }).total]);
+  eq('자동 견적: 샘플 글자 → manual(입력 확인 sampleCount) · 금액·문서·엔진 결과 없음 · 예상 견적 보기와 같은 판정',
+    same({ ...NEW, sampleCount: '1X1cm 2개, 4인치 1장' }),
+    ['manual', null, null, null, [{ code: 'input', field: 'sampleCount' }], 'manual', [{ code: 'input', field: 'sampleCount' }]]);
+  eq('자동 견적: 총 진행 횟수 2 → manual(runs) · 금액 없음 · 같은 판정', same({ ...NEW, totalRuns: 2 }),
+    ['manual', null, null, null, [{ code: 'runs', count: 2 }], 'manual', [{ code: 'runs', count: 2 }]]);
+  eq('자동 견적: 분석 기타 → manual(measure other)', auto({ ...NEW, measureOther: '소자' }).manual, [{ code: 'measure', name: '소자', other: true }]);
+  eq('자동 견적: 옛 건(totalRuns·measureOther 키 없음) → 지금과 같음', auto({ ...PROC, measures: [] }).kind, 'estimate');
 }
 
 // ── customerQuoteView ───────────────────────────────────────────────────────

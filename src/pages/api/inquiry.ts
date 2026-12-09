@@ -114,7 +114,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
   const locale = str(body.locale) === 'ko' ? 'ko' : 'en';
   const method = str(body.method).slice(0, MAX);
   const substrate = str(body.substrate).slice(0, MAX);
-  const sampleCount = str(body.sampleCount).slice(0, 20);
+  // 12-09: 총 샘플 수량은 글자 입력('1X1cm 2개, 4인치 1장' — 폼 maxlength 100). 쓴 글자 그대로 둔다.
+  const sampleCount = str(body.sampleCount).slice(0, 100);
   // 배송지(0214) — 전달 방식이 배송/택배일 때 폼에서 온다. details 에 합류시켜 챗·admin·D1 에 함께 남긴다.
   const details = str(body.details);
   if (details.length > MAX_DETAILS) return json({ ok: false, error: 'too_long' }, 400);

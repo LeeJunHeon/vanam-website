@@ -200,12 +200,60 @@ const buy = (type, size, grade) => est({ steps: [S('Sputter', 'Ti', '10')], samp
 // 입력 오류
 eq('두께 "100~200" → invalid 1단계', cust({ steps: [S('Sputter', 'Pt', '100~200')], sampleCount: 1 }).errors, [{ step: 1, field: 'value', message: '1단계 두께를 숫자로 입력해 주세요.' }]);
 eq('샘플 0 → invalid', cust({ steps: [S('Sputter', 'Ti', '10')], sampleCount: '0' }).errors.map((e) => e.field), ['sampleCount']);
-eq('샘플 2.5 → invalid', cust({ steps: [S('Sputter', 'Ti', '10')], sampleCount: '2.5' }).kind, 'invalid');
+// 12-09: 샘플 수량이 글자 입력이 되면서 '값은 있는데 정수가 아님'은 입력 오류가 아니라 담당자 확인이다(2.5 도 여기에 든다)
+eq('샘플 2.5 → manual(샘플 수량 확인)', cust({ steps: [S('Sputter', 'Ti', '10')], sampleCount: '2.5' }), { kind: 'manual', manual: ['샘플 수량 확인'] });
+eq('샘플 빈 값 → invalid(지금처럼)', [cust({ steps: [S('Sputter', 'Ti', '10')], sampleCount: '' }).errors.map((e) => e.field),
+  cust({ steps: [S('Sputter', 'Ti', '10')], sampleCount: '   ' }).errors.map((e) => e.field), cust({ steps: [S('Sputter', 'Ti', '10')] }).errors.map((e) => e.field)],
+  [['sampleCount'], ['sampleCount'], ['sampleCount']]);
 eq('공정 없음 → invalid', cust({ steps: [], sampleCount: 1 }).errors.map((e) => e.field), ['process']);
 eq('물질 없음 → invalid', cust({ steps: [S('Sputter', '', '10')], sampleCount: 1 }).errors.map((e) => [e.step, e.field]), [[1, 'material']]);
 eq('플라즈마 시간 문자 → invalid', cust({ steps: [S('PlasmaCleaning (In-situ)', 'Ar', 'abc'), S('Sputter', 'Ti', '10')], sampleCount: 1 }).errors.map((e) => [e.step, e.field]), [[1, 'value']]);
 eq('영문 문구', estimateForCustomer({ form: { locale: 'en', steps: [S('Sputter', 'Pt', 'x')], sampleCount: 1 }, priceDb: DB, computeQuote: fakeEngine, formatUsd: () => '', usdRate: 1, today: '2026-01-01' }).customer.errors[0].message,
   'Enter the thickness for step 1 as a number.');
+
+// ── 12-09 개선안: 샘플 수량 글자 · 총 진행 횟수 · 분석 기타 ──────────────────────────
+{
+  const base = { steps: [S('Sputter', 'Ti', '10')] };
+  // 정수 글자는 지금과 완전히 같은 결과(고객 응답 · 엔진 입력 · 담당자 확인 사유)
+  const asNum = est({ ...base, sampleCount: 5 });
+  const asText = est({ ...base, sampleCount: '5' });
+  const asPadded = est({ ...base, sampleCount: ' 5 ' });
+  eq("샘플 '5'(글자) = 5(숫자) — 고객 응답·엔진 입력·사유 동일", [asText.customer, asText.debug.input, asText.debug.manual, asPadded.customer],
+    [asNum.customer, asNum.debug.input, asNum.debug.manual, asNum.customer]);
+  eq(`샘플 '${SAMPLE_MANUAL_MIN}'(글자) → 지금처럼 '샘플 수량 N개 이상'`, cust({ ...base, sampleCount: String(SAMPLE_MANUAL_MIN) }), { kind: 'manual', manual: ['샘플 수량 10개 이상'] });
+
+  // 글자 샘플 수량 → 담당자 확인(문구 inputSamples), 금액 계산·저장 안 함(엔진을 부르지 않는다)
+  let calls = 0;
+  const counting = (db, q) => { calls++; return fakeEngine(db, q); };
+  const txt = est({ ...base, sampleCount: '1X1cm 2개, 4인치 1장' }, counting);
+  eq('샘플 글자 → manual 샘플 수량 확인 · 엔진 호출 0 · 결과 없음', [txt.customer, calls, txt.debug.result, txt.debug.manual],
+    [{ kind: 'manual', manual: ['샘플 수량 확인'] }, 0, null, [{ code: 'input', field: 'sampleCount' }]]);
+  eq('샘플 글자 — 영문 문구', estimateForCustomer({ form: { locale: 'en', delivery: 'direct', ...base, sampleCount: 'two 1×1 cm pieces' }, priceDb: DB,
+    computeQuote: fakeEngine, formatUsd: () => '', usdRate: 1, today: '2026-01-01' }).customer, { kind: 'manual', manual: ['Check the number of samples'] });
+  eq('샘플 글자 + 입력 오류 → 입력 오류가 먼저(invalid)', cust({ steps: [S('Sputter', 'Pt', 'x')], sampleCount: '4인치 1장' }).errors.map((e) => e.field), ['value']);
+
+  // 총 진행 횟수
+  eq('총 진행 횟수 1·"1"·키 없음 → 지금과 같음', [cust({ ...base, sampleCount: 1, totalRuns: 1 }), cust({ ...base, sampleCount: 1, totalRuns: '1' }), cust({ ...base, sampleCount: 1, totalRuns: null })],
+    [cust({ ...base, sampleCount: 1 }), cust({ ...base, sampleCount: 1 }), cust({ ...base, sampleCount: 1 })]);
+  calls = 0;
+  const r2 = est({ ...base, sampleCount: 1, totalRuns: 2 }, counting);
+  eq('총 진행 횟수 2 → manual(총 진행 횟수 2회) · 엔진 호출 0', [r2.customer, calls, r2.debug.manual],
+    [{ kind: 'manual', manual: ['총 진행 횟수 2회'] }, 0, [{ code: 'runs', count: 2 }]]);
+  eq("총 진행 횟수 '12'(글자) → manual · 영문 문구", [cust({ ...base, sampleCount: 1, totalRuns: '12' }).manual,
+    estimateForCustomer({ form: { locale: 'en', delivery: 'direct', ...base, sampleCount: 1, totalRuns: 3 }, priceDb: DB, computeQuote: fakeEngine, formatUsd: () => '', usdRate: 1, today: '2026-01-01' }).customer.manual],
+    [['총 진행 횟수 12회'], ['3 total runs']]);
+  eq('총 진행 횟수 0·빈 값·글자·1000 → invalid(totalRuns)', [0, '', 'abc', 1000, 2.5].map((v) => cust({ ...base, sampleCount: 1, totalRuns: v }).errors?.map((e) => e.field)),
+    [['totalRuns'], ['totalRuns'], ['totalRuns'], ['totalRuns'], ['totalRuns']]);
+  eq('총 진행 횟수 문구(ko)', cust({ ...base, sampleCount: 1, totalRuns: 0 }).errors[0].message, '총 진행 횟수를 1 이상의 숫자로 입력해 주세요.');
+  eq('샘플 글자 + 총 진행 횟수 3 → 두 사유 함께', cust({ ...base, sampleCount: '조각 3개', totalRuns: 3 }), { kind: 'manual', manual: ['샘플 수량 확인', '총 진행 횟수 3회'] });
+
+  // 분석 기타 — 분석 항목 하나로(기존 분석과 같은 담당자 확인). 쓴 글자 그대로(표시용 띄어쓰기 없음)
+  eq('분석 기타만 → manual(분석: 기타 글자)', cust({ ...base, sampleCount: 1, measureOther: '소자, 전극' }), { kind: 'manual', manual: ['분석: 소자, 전극'] });
+  eq('분석 XPS + 기타 → 둘 다', cust({ ...base, sampleCount: 1, measurements: ['XPS'], measureOther: 'PhotoLuminescence' }), { kind: 'manual', manual: ['분석: XPS', '분석: PhotoLuminescence'] });
+  eq('분석 기타 공백만 → 없는 것과 같다', cust({ ...base, sampleCount: 1, measureOther: '   ' }).kind, 'estimate');
+  eq('담당자 문구: 총 진행 횟수 · 분석 기타', [manualLabelAdmin({ code: 'runs', count: 4 }), manualLabelAdmin({ code: 'measure', name: 'device', other: true })],
+    ['총 진행 횟수 4회 — 시퀀스 반복 진행', '분석: device — 기타(직접 입력)']);
+}
 
 // 고객 응답에 금지 필드·ID 없음 (여러 사례 모두)
 {

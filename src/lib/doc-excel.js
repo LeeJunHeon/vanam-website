@@ -196,9 +196,10 @@ const SUP_COLS = `<colgroup><col style="width:${pct(['F'], SUP_BASE)}"><col styl
 const SUP_H = [30, 30, 30, 36, 30];
 /**
  * 머리 오른쪽(F..P) 5줄 칸. 줄마다 [칸] (값이 I..P 전체) 또는 [칸, 칸] (I..K · O..P) — 엑셀 2~6행과 같은 병합.
- * 칸: { l: 라벨, v: 값, c?: 가운데, s9?: 9pt, ceo?: 대표자("(인)" 붙임), fixed?: 고정 글자(공급자) — 아니면 넣은 값(.fitw) }
+ * 칸: { l: 라벨, v: 값, c?: 가운데, s9?: 9pt, ceo?: 대표자("(인)" 붙임), fixed?: 고정 글자(공급자) — 아니면 넣은 값(.fitw),
+ *       wrap?: 처음부터 칸 안에서 줄바꿈(.pre — 긴 자유 입력. 글자를 줄이지 않고 칸 높이가 늘어난다) }
  * @param {string} vlabel 세로 라벨(공급자·요청자 / Supplier·Requester)
- * @param {{l:string,v:string,c?:boolean,s9?:boolean,ceo?:boolean,fixed?:boolean}[][]} rows
+ * @param {{l:string,v:string,c?:boolean,s9?:boolean,ceo?:boolean,fixed?:boolean,wrap?:boolean}[][]} rows
  */
 function sideBox(vlabel, rows) {
   const vl = /^[\x20-\x7e]+$/.test(vlabel) ? `<span class="vt">${esc(vlabel)}</span>` : vlabel.split('').map(esc).join('<br>');
@@ -206,7 +207,7 @@ function sideBox(vlabel, rows) {
     const h = `height:${mm(SUP_H[i])}`;
     const first = i === 0 ? `<td class="v s10" rowspan="5">${vl}</td>` : '';
     const td = (c, span) => {
-      const cls = [c.c ? 'c' : '', c.s9 ? 's9' : 's10', c.fixed ? 'fit' : 'fitw'].filter(Boolean).join(' ');
+      const cls = [c.c ? 'c' : '', c.s9 ? 's9' : 's10', c.fixed ? 'fit' : c.wrap ? 'pre' : 'fitw'].filter(Boolean).join(' ');
       const val = c.ceo ? `<span class="ceo"><span>${esc(c.v)}</span><span>(인)</span></span>` : esc(c.v);
       return `<td class="${cls}"${span ? ` colspan="${span}"` : ''}>${val}</td>`;
     };
@@ -421,12 +422,15 @@ export function quoteFromAmount(a) {
 
 // ── 견적 요청서 ─────────────────────────────────────────────────────────────────────
 const RCOLS = [['B'], ['C', 'D', 'E'], ['F', 'G', 'H', 'I'], ['J', 'K', 'L', 'M', 'N'], ['O', 'P']];
+/** 기타 조건 열이 없는 공정 표(12-09 이후 접수 건) — 그 열 폭은 '두께 · 시간' 열에 합친다 */
+const RCOLS4 = [['B'], ['C', 'D', 'E'], ['F', 'G', 'H', 'I'], ['J', 'K', 'L', 'M', 'N', 'O', 'P']];
 const PCOLS = [['B', 'C', 'D'], ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'], ['M', 'N', 'O'], ['P']];
 const REQ = {
   ko: {
     title: '견적 요청서', to: '반암 주식회사 귀중', vlabel: '요청자',
     company: '소     속', name: '성     명', phone: '연 락 처', email: '이 메 일',
-    product: '요청 상품', samples: '샘플 수량', qty: '수     량', delivery: '기판 전달', due: '완료 희망',
+    product: '요청 상품', samples: '샘플 수량', qty: '수     량', delivery: '기판 전달', due: '완료 희망', shipDate: '샘플 발송',
+    runs: '총 진행 횟수', runsN: (n) => `${n}회`, other: '기타',
     no: '접수번호', notSent: '(아직 보내지 않은 요청서)', markDraft: '접수 전',
     substrate: '기 판', preFilm: '박막 증착 여부', analysis: '분석 요청', notes: '주의사항 및 요청사항', ship: '배 송 지', body: '요청 내용',
     yes: '있음', none: '없음', staffNote: '담당자 안내', bank: '입금 계좌', substrateShort: '기판',
@@ -441,7 +445,8 @@ const REQ = {
   en: {
     title: 'QUOTE REQUEST', to: 'To: VanaM Inc.', vlabel: 'Requester',
     company: 'Company', name: 'Name', phone: 'Phone', email: 'Email',
-    product: 'Item', samples: 'Samples', qty: 'Quantity', delivery: 'Delivery', due: 'Target date',
+    product: 'Item', samples: 'Samples', qty: 'Quantity', delivery: 'Delivery', due: 'Target date', shipDate: 'Ship date',
+    runs: 'Total runs', runsN: (n) => String(n), other: 'Other',
     no: 'Reference No.', notSent: '(not submitted yet)', markDraft: 'NOT SUBMITTED',
     substrate: 'Substrate', preFilm: 'Existing film', analysis: 'Analysis', notes: 'Notes', ship: 'Ship to', body: 'Request',
     yes: 'Yes', none: 'No', staffNote: 'Note from us', bank: 'Bank account', substrateShort: 'Substrate',
@@ -461,7 +466,9 @@ const stepValue = (s) => [str(s?.value), str(s?.value) ? str(s?.unit) : ''].filt
 /**
  * 견적 요청서 데이터 — 견적 폼(접수 전)·완료 화면·조회 화면이 **같은 함수**로 만든다(세 곳의 요청서가 어긋나지 않게).
  * dj = 접수 때 함께 저장하는 구조화 사본(details_json / 폼의 detailsJson): 라벨이 붙기 전의 값.
- *   공정 견적: { seq, measures, delivery(코드), substrateType, substrateSize(코드), substrateGrade, sampleCount, preFilm, preFilmNote, completionDate, notes, ship }
+ *   공정 견적: { seq, measures, measureOther?, delivery(코드), substrateType, substrateSize(코드), substrateGrade, sampleCount, totalRuns?,
+ *              preFilm, preFilmNote, sampleShipDate?(12-09~) | completionDate(옛 건), notes, ship }
+ *   12-09 에 생긴 키(sampleShipDate·totalRuns·measureOther)가 없는 옛 건에는 그 줄을 지어내지 않는다.
  *   웨이퍼 문의: { wafer: { sku, qty, dicing, dicingFeeKrw } }
  *   구조화 사본이 없는 옛 접수 건은 저장된 문장(detailsText)을 '요청 내용' 한 칸에 그대로 싣는다.
  * 코드값(전달 방식·기판 크기)은 호출부가 넘긴 지도(보는 언어 라벨)로 바꾼다. 자유 입력은 번역하지 않는다.
@@ -510,10 +517,18 @@ function requestDocCore(a) {
     const preFilm = typeof dj.preFilm === 'boolean'
       ? (dj.preFilm ? [L.yes, str(dj.preFilmNote)].filter(Boolean).join(' — ') : L.none)
       : '';
+    // 분석 — 체크 항목 뒤에 '기타: …'(12-09 measureOther). 옛 건의 I–V 등은 저장값 그대로 보인다.
+    const analysis = [
+      ...(Array.isArray(dj.measures) ? dj.measures : []).map(str).filter(Boolean).map(displayName),
+      str(dj.measureOther) ? `${L.other}: ${str(dj.measureOther)}` : '',
+    ].filter(Boolean).join(', ');
+    const runs = Number(dj.totalRuns);
     const info = [
       [L.substrate, substrate],
       [L.preFilm, preFilm],
-      [L.analysis, (Array.isArray(dj.measures) ? dj.measures : []).map(str).filter(Boolean).map(displayName).join(', ')],
+      // 총 진행 횟수(12-09) — 키가 있을 때만 '분석 요청' 앞에
+      ...(Number.isInteger(runs) && runs >= 1 ? [[L.runs, L.runsN(runs)]] : []),
+      [L.analysis, analysis],
       [L.notes, str(dj.notes)],
     ];
     if (dj.ship && typeof dj.ship === 'object') {
@@ -524,9 +539,13 @@ function requestDocCore(a) {
         str(s.memo) ? `${L.shipMemo}: ${str(s.memo)}` : '',
       ].filter(Boolean).join('\n')]);
     }
+    // 오른쪽 칸 '완료 희망' 자리 — 새 건은 샘플 발송일, 옛 건(sampleShipDate 키 없음)은 완료 희망일 그대로
+    const hasShip = 'sampleShipDate' in dj;
     return {
       ...base, kind: 'process',
-      qty: str(dj.sampleCount), delivery: deliveryMap[str(dj.delivery)] ?? str(dj.delivery), due: str(dj.completionDate),
+      qty: str(dj.sampleCount), delivery: deliveryMap[str(dj.delivery)] ?? str(dj.delivery),
+      due: hasShip ? str(dj.sampleShipDate) : str(dj.completionDate),
+      dueLabel: hasShip ? L.shipDate : L.due,
       info,
       steps: dj.seq.map((s) => ({ process: displayName(str(s?.process)), material: materialLabel(str(s?.material)), value: stepValue(s), etc: str(s?.etc) })),
       items: [],
@@ -560,6 +579,22 @@ export function specFromDetails(a) {
 }
 
 /**
+ * 공정 순서 표 — 모든 단계의 기타 조건(etc)이 비어 있으면 4열(12-09 이후 접수 건 — 그 열 폭은 '두께 · 시간'에 합친다),
+ * 하나라도 값이 있으면(옛 접수 건) 지금처럼 5열.
+ * @param {any} L @param {any[]} steps
+ */
+function stepTable(L, steps) {
+  const withEtc = steps.some((s) => str(s?.etc));
+  return table({
+    cols: withEtc ? RCOLS : RCOLS4,
+    head: withEtc ? L.stepHead : L.stepHead.slice(0, 4),
+    rows: steps.map((s, k) => [{ v: String(k + 1), k: 'c' }, { v: str(s.process), k: 't' },
+      { v: materialLabel(str(s.material)), k: 't' }, { v: str(s.value), k: 't' },
+      ...(withEtc ? [{ v: str(s.etc), k: 't' }] : [])]),
+  });
+}
+
+/**
  * 견적 요청서 HTML — 견적서와 같은 틀. 오른쪽 칸 = 요청자, 표 = 공정 순서(웨이퍼 문의는 품목).
  * o = requestDocFrom(...) 결과 + logoUrl
  * @param {any} o
@@ -573,9 +608,7 @@ export function buildRequestHtml(o) {
   const tableHtml = product
     ? table({ cols: PCOLS, head: L.itemHead,
       rows: (o?.items ?? []).map((it) => [{ v: str(it.name), k: 't' }, { v: str(it.spec), k: 't' }, { v: str(it.qty), k: 'c' }, { v: str(it.note), k: 't' }]) })
-    : table({ cols: RCOLS, head: L.stepHead,
-      rows: (o?.steps ?? []).map((s, k) => [{ v: String(k + 1), k: 'c' }, { v: str(s.process), k: 't' },
-        { v: materialLabel(str(s.material)), k: 't' }, { v: str(s.value), k: 't' }, { v: str(s.etc), k: 't' }]) });
+    : stepTable(L, o?.steps ?? []);
   return page({
     lang: en ? 'en' : 'ko',
     docTitle: `${en ? 'Quote request' : '견적 요청서'} ${str(o?.id) || str(o?.date)}`.trim(),
@@ -584,8 +617,9 @@ export function buildRequestHtml(o) {
       [{ l: L.company, v: str(r.company) }],
       [{ l: L.name, v: str(r.name) }, { l: L.phone, v: str(r.phone) }],
       [{ l: L.email, v: str(r.email) }],
-      [{ l: L.product, v: str(o?.product) }, { l: product ? L.qty : L.samples, v: str(o?.qty) }],
-      [{ l: L.delivery, v: str(o?.delivery) }, { l: L.due, v: str(o?.due) }],
+      // 샘플 수량은 12-09 부터 글자('1X1cm 2개, 4인치 1장')라 좁은 칸에서 줄을 바꾼다(wrap — 칸 밖으로 넘치지 않게)
+      [{ l: L.product, v: str(o?.product) }, { l: product ? L.qty : L.samples, v: str(o?.qty), wrap: !product }],
+      [{ l: L.delivery, v: str(o?.delivery) }, { l: str(o?.dueLabel) || L.due, v: str(o?.due) }],
     ]),
     r7left: `${L.no} : ${draft ? L.notSent : str(o?.id)}`,
     r7mark: draft ? L.markDraft : str(o?.statusText),

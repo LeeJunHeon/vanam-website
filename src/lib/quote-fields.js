@@ -54,6 +54,7 @@ export const GRADED_SUBSTRATES = ['Silicon', 'Silicon oxide'];
  *     · preFilm 이 boolean 이 아니다        → 차단
  *     · preFilm 이 true 인데 메모가 비었다  → 차단
  *     · substrateGrade 가 있는데 '', null, 'Test', 'Prime' 이 아니다 → 차단 (키가 없으면 통과 — 옛 클라이언트)
+ *     · totalRuns(총 진행 횟수, 12-09) 가 있는데 1~999 정수(Number)가 아니다 → 차단 (키가 없으면 통과 — 옛 클라이언트)
  *   파싱 실패·필드 없음·웨이퍼 문의 형식은 전부 통과(옛 클라이언트·다른 폼 호환).
  *
  * @param {string} detailsJson  폼이 보낸 JSON 문자열 (빈 문자열 허용)
@@ -89,7 +90,22 @@ export function validateQuoteDetails(detailsJson) {
     return { ok: false, error: 'invalid_grade' };
   }
 
+  // 총 진행 횟수 — 폼은 정수(Number)로 보낸다. 키가 있을 때만 본다(배포 직후 옛 화면이 캐시된 고객은 키가 없다).
+  if ('totalRuns' in dj && !isTotalRuns(dj.totalRuns)) {
+    return { ok: false, error: 'invalid_runs' };
+  }
+
   return { ok: true };
+}
+
+/** 총 진행 횟수의 허용 범위 — 폼 입력칸(min 1 · max 999)과 같다 */
+export const TOTAL_RUNS_MAX = 999;
+/**
+ * 총 진행 횟수로 받을 수 있는 값인가 — 1~999 정수(Number). 서버 검증·자동 견적이 같은 함수를 쓴다.
+ * @param {unknown} v
+ */
+export function isTotalRuns(v) {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= TOTAL_RUNS_MAX;
 }
 
 /**

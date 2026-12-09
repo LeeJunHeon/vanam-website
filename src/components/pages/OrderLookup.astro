@@ -61,6 +61,7 @@ const t = isKo
         method: '공정', substrate: '기판', reqBody: '요청 내용 보기',
         dSeq: '[공정 시퀀스]', dAnalysis: '[분석]', dDelivery: '기판 전달',
         dSamples: '총 샘플 수량', dDue: '완료 희망일', dNotes: '주의사항 및 요청사항',
+        dShipDate: '샘플 발송일', dRuns: '총 진행 횟수', dRunsUnit: '회', dOther: '기타',
         dShip: '[배송 주소]', dCountry: '국가', dSecSub: '[기판 정보]', dRecip: '수령인', dAddr: '주소', dPostal: '우편번호', dShipMemo: '배송 요청',
         dPreFilm: '박막 증착 여부', dPreFilmNone: '없음', dPreFilmYes: '있음',
         amount: '견적 금액', vat: '(부가세 포함)',
@@ -113,6 +114,7 @@ const t = isKo
         method: 'Process', substrate: 'Substrate', reqBody: 'View request details',
         dSeq: '[Process sequence]', dAnalysis: '[Analysis]', dDelivery: 'Substrate delivery',
         dSamples: 'Total samples', dDue: 'Target completion', dNotes: 'Notes',
+        dShipDate: 'Sample shipping date', dRuns: 'Total runs', dRunsUnit: '', dOther: 'Other',
         dShip: '[Shipping address]', dCountry: 'Country', dSecSub: '[Substrate info]', dRecip: 'Recipient', dAddr: 'Address', dPostal: 'Postal code', dShipMemo: 'Delivery notes',
         dPreFilm: 'Existing thin film on sample', dPreFilmNone: 'No', dPreFilmYes: 'Yes',
         amount: 'Quoted amount', vat: '(VAT included)',
@@ -243,6 +245,10 @@ const inputClass =
     // 접수 시 함께 저장한 구조화 사본(details_json)에는 라벨이 붙기 전의 값만 들어 있다.
     // 자유 입력(완료 희망일·요청사항)은 고객이 쓴 그대로 — 번역하지 않는다.
     // 구조화 사본이 없는 옛 접수 건은 저장된 문장(details)을 그대로 보여준다.
+    const analysisText = (dj: Record<string, any>): string => [
+      ...(Array.isArray(dj.measures) ? dj.measures : []).map(displayName),
+      dj.measureOther ? `${INQ.dOther}: ${dj.measureOther}` : '',
+    ].filter(Boolean).join(', ');
     const renderDetails = (raw: unknown, fallback: string): string => {
       if (!raw) return fallback;
       let dj: Record<string, any>;
@@ -274,6 +280,8 @@ const inputClass =
         [dj.substrateType, dj.substrateSize].filter(Boolean).length ? `${INQ.substrate}: ${[dj.substrateType, SIZE_MAP[String(dj.substrateSize ?? '')] ?? dj.substrateSize, dj.substrateGrade].filter(Boolean).join(' / ')}` : '',
         delivery ? `${INQ.dDelivery}: ${delivery}` : '',
         dj.sampleCount ? `${INQ.dSamples}: ${dj.sampleCount}` : '',
+        // 샘플 발송일(12-09~). 옛 건은 완료 희망일 그대로 — 키가 없는 쪽은 줄을 만들지 않는다.
+        dj.sampleShipDate ? `${INQ.dShipDate}: ${dj.sampleShipDate}` : '',
         dj.completionDate ? `${INQ.dDue}: ${dj.completionDate}` : '',
         // 박막 증착 여부(0910c). 이 항목이 생기기 전 접수 건에는 아예 없으므로,
         // boolean 이 실제로 들어 있을 때만 줄을 만든다 — 옛 건에 '없음'을 지어내지 않는다.
@@ -289,7 +297,10 @@ const inputClass =
         ].filter(Boolean) : []),
         seqLines.length ? '\n' + String(INQ.dSeq) : '',
         ...seqLines,
-        Array.isArray(dj.measures) && dj.measures.length ? `\n${INQ.dAnalysis} ${dj.measures.map(displayName).join(', ')}` : '',
+        // 총 진행 횟수(12-09~) — 공정 줄들 바로 아래. 옛 건에는 키가 없다.
+        Number.isInteger(dj.totalRuns) && dj.totalRuns >= 1 ? `${INQ.dRuns}: ${dj.totalRuns}${INQ.dRunsUnit ?? ''}` : '',
+        // 분석 — 체크 항목 뒤에 '기타: …'(12-09 measureOther). 옛 건의 I–V 등은 저장값 그대로.
+        analysisText(dj) ? `\n${INQ.dAnalysis} ${analysisText(dj)}` : '',
         dj.notes ? `\n${INQ.dNotes}: ${dj.notes}` : '',
       ].filter((x) => x !== '').join('\n');
       return out || fallback;
