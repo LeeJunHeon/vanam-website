@@ -8,8 +8,9 @@
 //
 // 값의 출처: src/lib/order-form.js(주소·접수 기록 값) · src/data/site.json(화면 문구). 이 스크립트에 문자열을 다시 적지 않는다.
 //
-//   ① 박막 주문서(EN·KO): 페이지 있음 · h1 정확히 1개 = quote.form.orderFormTitle · #quote-notice = quote.form.moqNotice ·
-//      #quote-lead-time = quote.form.leadTimeNote · #quote-shipping-note = shop.shippingNote ·
+//   ① 박막 주문서(EN·KO): 페이지 있음 · h1 정확히 1개 = quote.form.orderFormTitle ·
+//      안내 표 dl#quote-notes — 이름(dt) 3개가 순서대로 [quote.form.moqLabel, shop.leadTimeLabel, shop.shippingLabel] ·
+//      값 #quote-moq = quote.form.moqValue · #quote-lead-time = quote.form.leadTime · #quote-shipping-note = shop.shippingNote ·
 //      #quote-form 의 data-product = ORDER_FORM_SKU · data-product-name = ORDER_FORM_NAME · section#quote 있음
 //   ② MERGED_PRODUCT_PAGES 4곳(EN·KO 8개)의 페이지가 빌드 결과에 없고 사이트맵에도 없다
 //   ③ public/_redirects 와 dist/client/_redirects 양쪽에 그 8개 주소 × 끝 슬래시 유무 = 16줄이
@@ -41,7 +42,7 @@ const fileOf = (p) => join(DIST, p.replace(/^\//, ''), 'index.html');
 const readPage = (p) => { const f = fileOf(p); if (!existsSync(f)) { fail(`${p}: 빌드 결과에 없다`); return null; } return readFileSync(f, 'utf8'); };
 /** id 로 여는 태그 */
 const openTag = (html, id) => new RegExp(`<[a-z0-9]+\\b[^>]*\\bid="${id}"[^>]*>`, 'i').exec(html)?.[0] ?? null;
-/** id 를 가진 요소의 글자(같은 태그 이름으로 닫히는 첫 지점까지 — 안내 줄은 중첩 없는 <p>) */
+/** id 를 가진 요소의 글자(같은 태그 이름으로 닫히는 첫 지점까지 — 안내 표의 값은 중첩 없는 <dd>) */
 const textOfId = (html, id) => {
   const m = new RegExp(`<([a-z0-9]+)\\b[^>]*\\bid="${id}"[^>]*>([\\s\\S]*?)</\\1>`, 'i').exec(html);
   return m ? text(m[2]) : null;
@@ -70,13 +71,23 @@ for (const l of LOCALES) {
   if (h1s.length !== 1) fail(`${p}: h1 이 ${h1s.length}개(1개여야 한다) — ${JSON.stringify(h1s)}`);
   else if (h1s[0] !== q.orderFormTitle) fail(`${p}: h1 "${h1s[0]}" ≠ quote.form.orderFormTitle "${q.orderFormTitle}"`);
   for (const [id, want, key] of [
-    ['quote-notice', q.moqNotice, 'quote.form.moqNotice'],
-    ['quote-lead-time', q.leadTimeNote, 'quote.form.leadTimeNote'],
+    ['quote-moq', q.moqValue, 'quote.form.moqValue'],
+    ['quote-lead-time', q.leadTime, 'quote.form.leadTime'],
     ['quote-shipping-note', shop.shippingNote, 'shop.shippingNote'],
   ]) {
     const got = textOfId(html, id);
     if (got === null) fail(`${p}: #${id} 가 없다(${key})`);
     else if (got !== want) fail(`${p}: #${id} "${got}" ≠ ${key} "${want}"`);
+  }
+  // 안내 표의 이름(dt) — 순서까지 같아야 한다
+  {
+    const dl = /<dl\b[^>]*\bid="quote-notes"[^>]*>([\s\S]*?)<\/dl>/i.exec(html);
+    const wantLabels = [q.moqLabel, shop.leadTimeLabel, shop.shippingLabel];
+    if (!dl) fail(`${p}: dl#quote-notes 가 없다`);
+    else {
+      const got = [...dl[1].matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>/gi)].map((m) => text(m[1]));
+      if (JSON.stringify(got) !== JSON.stringify(wantLabels)) fail(`${p}: dl#quote-notes 이름 ${JSON.stringify(got)} ≠ ${JSON.stringify(wantLabels)}(quote.form.moqLabel · shop.leadTimeLabel · shop.shippingLabel)`);
+    }
   }
   const form = openTag(html, 'quote-form');
   if (!form) fail(`${p}: #quote-form 이 없다`);
@@ -180,4 +191,4 @@ if (errs.length) {
   console.error(`\n✗ check-order-form 실패 — ${errs.length}건`);
   process.exit(1);
 }
-console.log(`check-order-form OK — 박막 주문서 ${LOCALES.length}개(h1·안내 3줄·data-product ${ORDER_FORM_SKU}) · 합쳐진 주소 ${OLD.length}개 페이지·사이트맵 없음 · 301 ${OLD.length * 2}줄 × 2파일 · HTML ${htmlCount}개 옛 주소 0건 · 들어오는 길(홈·문의·카드 ${MERGED_PRODUCT_PAGES.length}개·/request) 일치`);
+console.log(`check-order-form OK — 박막 주문서 ${LOCALES.length}개(h1·안내 표 이름·값 3줄·data-product ${ORDER_FORM_SKU}) · 합쳐진 주소 ${OLD.length}개 페이지·사이트맵 없음 · 301 ${OLD.length * 2}줄 × 2파일 · HTML ${htmlCount}개 옛 주소 0건 · 들어오는 길(홈·문의·카드 ${MERGED_PRODUCT_PAGES.length}개·/request) 일치`);

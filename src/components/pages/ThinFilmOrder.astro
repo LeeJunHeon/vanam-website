@@ -30,16 +30,27 @@ const crumbLd = breadcrumbNode([
 ---
 
 <BaseLayout title={orderFormTitle(locale)} description={metaDesc}>
-  <section class="relative v-wrap py-28 md:py-32">
+  <section class="relative v-wrap pt-16 pb-28 md:pb-32">
     <a href={localePath(locale, '/product')} class="text-sm text-ink/50 transition hover:text-accent">← {site.shop.backToShop}</a>
 
     <QuoteForm product={{ id: ORDER_FORM_SKU }} productName={ORDER_FORM_NAME[isKo ? 'ko' : 'en']} heading={heading} pageTitle>
-      {/* 폼 머리 안내 세 줄. 납기·배송 줄은 예전 제품 분류 페이지(ProductDetail)에 있던 안내를 옮긴 것이다 —
+      {/* 폼 머리 안내 표(최소 주문 수량 · 납기 · 배송 — 제품 상세의 사양 표와 같은 모양). 납기·배송 줄은 예전 제품 분류 페이지(ProductDetail)에 있던 안내를 옮긴 것이다 —
           FAQ F06·F08 이 "상품 페이지에 … 안내되어 있다"고 쓰는 근거라 빼면 안 된다(src/data/faq.json). */}
       <Fragment slot="notes">
-        <p id="quote-notice" class="mt-3 text-base font-bold leading-relaxed text-ink/80">{q.moqNotice}</p>
-        <p id="quote-lead-time" class="mt-1 text-base leading-relaxed text-ink/60">{q.leadTimeNote}</p>
-        <p id="quote-shipping-note" class="mt-1 text-base leading-relaxed text-ink/60">{site.shop.shippingNote}</p>
+        <dl id="quote-notes" class="mt-6 divide-y divide-ink/10 border-y border-ink/10 text-base leading-relaxed">
+          <div class="grid grid-cols-3 gap-4 py-3">
+            <dt class="text-ink/50">{q.moqLabel}</dt>
+            <dd id="quote-moq" class="col-span-2 font-bold text-ink/90">{q.moqValue}</dd>
+          </div>
+          <div class="grid grid-cols-3 gap-4 py-3">
+            <dt class="text-ink/50">{site.shop.leadTimeLabel}</dt>
+            <dd id="quote-lead-time" class="col-span-2 text-ink/90">{q.leadTime}</dd>
+          </div>
+          <div class="grid grid-cols-3 gap-4 py-3">
+            <dt class="text-ink/50">{site.shop.shippingLabel}</dt>
+            <dd id="quote-shipping-note" class="col-span-2 text-ink/90">{site.shop.shippingNote}</dd>
+          </div>
+        </dl>
       </Fragment>
     </QuoteForm>
   </section>
