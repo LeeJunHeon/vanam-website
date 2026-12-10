@@ -106,7 +106,8 @@ if (!existsSync(smPath)) {
 
   const KEY_PAGES = [];
   for (const loc of ['', 'ko/']) {
-    for (const p of ['product/oxides', 'product/nitrides', 'product/metals', 'product/multilayers',
+    // 박막 주문서(12-10 — 제품 분류 4곳을 한 페이지로 합쳤다)
+    for (const p of ['product/thin-film',
                      'product/wafers', 'wafers', 'materials', 'contact']) {
       KEY_PAGES.push(`${loc}${p}/index.html`);
     }
@@ -125,7 +126,7 @@ if (!existsSync(smPath)) {
   if (noOg.length) fail(`og:description 없음: ${noOg.join(', ')}`);
   else ok(`주요 페이지 og:description 전부 존재`);
 
-  // 산화물 제품 설명의 물질 나열이 라이브러리에서 채워지는지 (소재를 추가했는데 설명이 안 따라온 경우 탐지)
+  // 박막 주문서 설명의 산화물 나열이 라이브러리에서 채워지는지 (소재를 추가했는데 설명이 안 따라온 경우 탐지)
   //   설명은 160자 이하라(check-meta-descriptions.mjs) 전부 싣지 못한다 — 템플릿이 {oxides:N} 으로 앞 N종만 싣고
   //   잘렸을 때 " and more" / " 등" 을 붙인다(src/lib/meta-descriptions.ts). 그래서 규칙은:
   //   라이브러리 산화물을 전부 싣거나, MIN_OXIDES 종 이상 싣고 "더 있음" 표시가 있어야 한다.
@@ -136,7 +137,7 @@ if (!existsSync(smPath)) {
     .filter((m) => m.category === 'Oxide')
     .map((m) => m.formula);
   const uniqOxides = [...new Set(oxides)];
-  for (const rel of ['product/oxides/index.html', 'ko/product/oxides/index.html']) {
+  for (const rel of ['product/thin-film/index.html', 'ko/product/thin-film/index.html']) {
     const { d } = descOf(rel);
     const listed = uniqOxides.filter((f) => d.includes(f));
     const more = rel.startsWith('ko/') ? / 등(?=\s)/ : / and more\b/;

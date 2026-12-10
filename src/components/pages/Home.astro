@@ -4,9 +4,13 @@ import { getRelativeLocaleUrl } from 'astro:i18n';
 import siteData from '../../data/site.json';
 import AboutBlocks from '../home/AboutBlocks.astro';
 import BrandGuard from '../BrandGuard.astro';
+import { localePath } from '../../lib/site-path.js';
+import { ORDER_FORM_PATH } from '../../lib/order-form.js';
 
 const locale = Astro.currentLocale ?? 'en';
 const lhref = (p) => getRelativeLocaleUrl(locale, p);
+// 박막 주문서(코팅 서비스 견적 폼 한 페이지) — 주소는 src/lib/order-form.js 한 곳에서
+const orderFormHref = localePath(locale, ORDER_FORM_PATH);
 const site = siteData[locale] ?? siteData.en;
 const home = site.home;
 const pillars = home.pillars;
@@ -16,15 +20,15 @@ const description = home.metaDescription;
 ---
 
 <BaseLayout title={title} description={description} zebra>
-  {/* 예전 바로가기 주소(/?request · /ko/?request) — 공정 의뢰 선택 창이 없어져 같은 언어의 제품 목록으로 넘긴다.
+  {/* 예전 바로가기 주소(/?request · /ko/?request) — 공정 의뢰 선택 창이 없어져 같은 언어의 박막 주문서로 넘긴다.
       request 만 떼고 다른 쿼리(utm 등)와 해시는 그대로. 정상 방문(쿼리에 request 없음)은 아무것도 하지 않는다. */}
-  <script is:inline define:vars={{ productPath: lhref('/product') }}>
+  <script is:inline define:vars={{ orderFormPath: orderFormHref }}>
     (function () {
       var q = new URLSearchParams(location.search);
       if (!q.has('request')) return;
       q.delete('request');
       var rest = q.toString();
-      location.replace(productPath + (rest ? '?' + rest : '') + location.hash);
+      location.replace(orderFormPath + (rest ? '?' + rest : '') + location.hash);
     })();
   </script>
   <!-- 시네마틱 히어로: 소개 영상(분자 결합 클립)을 프레임 시퀀스로 쪼개
@@ -56,10 +60,10 @@ const description = home.metaDescription;
         {/* 히어로 CTA 3개 — 순서: 기술 살펴보기 → 공정 의뢰 → 문의하기 (주문으로 이어지는 공정 의뢰를 주 버튼 바로 옆에).
             공정 의뢰·문의하기는 흰 채움(.v-btn-hero-solid): 예전 외곽선 버튼은 영상 위에서 잘 안 보여
             고객이 사이트 대신 이메일로 주문하는 일이 잦았다. 모바일은 세로 3줄(전체 폭), sm 이상은 한 줄.
-            [공정 의뢰]는 제품 목록(/product)으로 이동하는 일반 링크다(팝업 없음). */}
+            [공정 의뢰]는 박막 주문서(/product/thin-film/)로 이동하는 일반 링크다(팝업 없음). */}
         <div class="mt-8 grid gap-3 sm:mt-9 sm:flex sm:flex-wrap sm:gap-4">
           <a href={lhref('/technology')} class="v-btn-hero">{home.heroCtaPrimary}</a>
-          <a href={lhref('/product')} class="v-btn-hero-solid">{home.heroCtaQuote}</a>
+          <a href={orderFormHref} class="v-btn-hero-solid">{home.heroCtaQuote}</a>
           <a href={lhref('/contact')} class="v-btn-hero-solid">{home.heroCtaSecondary}</a>
         </div>
       </div>

@@ -50,7 +50,7 @@ function allowed(bot, path) {
 
 const bots = ['Googlebot', 'Bingbot', 'GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-SearchBot', 'Claude-User',
   'PerplexityBot', 'Perplexity-User', 'Google-Extended', 'Applebot', 'CCBot', 'Bytespider', 'SomeUnknownBot', 'gptbot'];
-const okPaths = ['/', '/ko/', '/materials/', '/ko/materials/m05/', '/product/oxides/', '/wafers/', '/blog/', '/llms.txt', '/llms-full.txt', '/sitemap-index.xml', '/og.png'];
+const okPaths = ['/', '/ko/', '/materials/', '/ko/materials/m05/', '/product/thin-film/', '/wafers/', '/blog/', '/llms.txt', '/llms-full.txt', '/sitemap-index.xml', '/og.png'];
 const blockPaths = ['/admin', '/admin/quote', '/keystatic', '/keystatic/branch/main', '/api/inquiry', '/api/keystatic/tree'];
 
 for (const b of bots) {

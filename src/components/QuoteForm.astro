@@ -1,19 +1,23 @@
 ---
 // 증착 공정 견적 요청 폼 (구글 폼 "증착 공정 의뢰서" + 엑셀 "공정 의뢰 양식"을 웹으로 구현).
-// Product 4종(Oxides/Nitrides/Metals/Multilayers) 상세 페이지의 한 섹션으로 들어간다.
+// 쓰는 곳 두 군데:
+//   · 박막 주문서(/product/thin-film/, ThinFilmOrder.astro) — pageTitle: 폼 제목이 곧 페이지 제목(h1)이다.
+//     코팅 서비스 4종(산화물·질화물·금속·다층)의 견적을 이 한 페이지가 받는다(2026-12-10 통합, src/lib/order-form.js).
+//   · 웨이퍼 제품 페이지(/product/wafers/, ProductDetail.astro) — 상세 아래의 h2 섹션.
+// 폼 머리의 안내 줄(최소 주문 수량·납기·배송)은 넣는 쪽이 slot="notes" 로 준다 — 없으면 아무것도 그리지 않는다.
 // 구성: ①연락처 ②기판 정보 ③공정 시퀀스 빌더(엑셀 대체) ④기타 요청.
 // 공정 시퀀스는 "공정 추가"로 행을 쌓고, 공정을 고르면 그에 맞는 물질/단위가 자동으로 바뀐다.
 // 제출 시 시퀀스를 사람이 읽을 수 있는 텍스트로 정리해 details 에, 원본은 JSON 으로 함께 보낸다.
 import siteData from '../data/site.json';
 import company from '../data/company.json';
-import { PROCESSES, MEASUREMENTS, SUBSTRATES, SUBSTRATE_SIZES, DELIVERY_METHODS, DELIVERY_NEEDS_SHIPPING, PRODUCT_MAT_FILTER, type MatCat } from '../lib/processes';
+import { PROCESSES, MEASUREMENTS, SUBSTRATES, SUBSTRATE_SIZES, DELIVERY_METHODS, DELIVERY_NEEDS_SHIPPING } from '../lib/processes';
 import { COUNTRIES } from '../lib/countries';
 // 기판 등급 — 선택지·대상 종류의 단일 출처(서버 검증·자동 견적과 같은 목록)
 import { SUBSTRATE_GRADES, GRADED_SUBSTRATES, displayName } from '../lib/quote-fields.js';
 // 예상 견적(운영 스위치 '자동 견적'이 켜졌을 때만 화면에 나타난다 — 꺼져 있으면 숨은 채로 지금 화면 그대로)
 import QuoteEstimate from './QuoteEstimate.astro';
 
-const { product, productName, simple = false } = Astro.props;
+const { product, productName, simple = false, heading = productName, pageTitle = false } = Astro.props;
 const locale = Astro.currentLocale ?? 'en';
 const site = siteData[locale] ?? siteData.en;
 const isKo = locale === 'ko';
@@ -26,15 +30,9 @@ const selectClass = inputClass;
 const labelClass = 'block text-sm font-medium text-ink/80';
 const legendClass = 'text-sm font-medium uppercase tracking-widest text-accent';
 
-// 이 제품에 맞는 물질 분류만 남긴다(산화물 제품 → 산화물+가스 등). null 이면 전체.
-const allow = PRODUCT_MAT_FILTER[product.id as string] ?? null;
-const filteredProcesses = PROCESSES.map((p) => ({
-  ...p,
-  materials: allow ? p.materials.filter(([, cat]) => allow.includes(cat)) : p.materials,
-})).filter((p) => p.materials.length > 0 || p.unit === null); // 물질이 다 걸러진 공정은 제외(측정류 제외)
-
-// 공정 데이터를 클라이언트 스크립트로 넘기기 위해 JSON 으로 직렬화
-const processData = JSON.stringify(filteredProcesses);
+// 공정 데이터를 클라이언트 스크립트로 넘기기 위해 JSON 으로 직렬화.
+// 물질 선택지는 거르지 않는다 — 견적 폼이 박막 주문서 하나로 합쳐져(12-10) 제품별 물질 필터가 없다.
+const processData = JSON.stringify(PROCESSES);
 const measurementData = JSON.stringify(MEASUREMENTS);
 
 // 기판 크기·전달 방식은 언어별 라벨을 미리 고른다
@@ -53,11 +51,14 @@ const DEP_PROCESSES = PROCESSES.filter((p) => p.unit === 'nm').map((p) => p.name
 declare const __VANAM_TURNSTILE_SITEKEY__: string;
 ---
 
-<section id="quote" class="mt-20 scroll-mt-24 border-t border-ink/10 pt-16">
+<section id="quote" class={pageTitle ? 'scroll-mt-24 mt-8' : 'mt-20 scroll-mt-24 border-t border-ink/10 pt-16'}>
   <div class="max-w-3xl">
     <p class="text-sm font-medium uppercase tracking-widest text-accent">{simple ? q.titleOrder : q.title}</p>
-    <h2 class="mt-4 text-3xl font-bold leading-tight text-ink">{productName}</h2>
+    {pageTitle
+      ? <h1 class="mt-4 text-3xl font-bold leading-tight text-ink md:text-4xl">{heading}</h1>
+      : <h2 class="mt-4 text-3xl font-bold leading-tight text-ink">{heading}</h2>}
     <p class="mt-4 text-base leading-relaxed text-ink/60">{simple ? q.introOrder : q.intro}</p>
+    <slot name="notes" />
 
     {/* method="post": 스크립트가 못 뜬 상태에서 Enter 로 제출돼도 이름·이메일·전화가 주소창(GET)에 실리지 않게 */}
     <form id="quote-form" method="post" novalidate class="mt-12 space-y-12"

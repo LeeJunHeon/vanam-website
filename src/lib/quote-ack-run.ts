@@ -23,6 +23,7 @@ import { sendMail, gmailConfigured, MAIL_LIVE } from './mail-send';
 import { renderPdf, pdfConfigured, logoDataUri } from './doc-pdf';
 import { isSafeAddress } from './mail-mime.js';
 import { materialLabels } from './material-value.js';
+import { orderFormName } from './order-form.js';
 import {
   mailAllowed, hostAllowed, isFreshPending, ackContent, estimateOf, attachmentName, pdfTitle, mergeDocPages, fitScript,
   ackRecord, requestDocArgs, ACK_REASON_KO, kstText, lookupLink, ackLang, coloSuffix,
@@ -68,6 +69,9 @@ function mapsFor(lang: 'ko' | 'en') {
 /** 메일 본문의 상품 이름 — 카탈로그 이름(접수 때 브라우저가 보낸 글자 대신) · 없으면 저장된 이름 */
 async function productLabel(q: Record<string, unknown>, lang: 'ko' | 'en'): Promise<string> {
   const sku = String(q.product_sku ?? '');
+  // 박막 주문서 접수 건 — 카탈로그에 없는 id 라 이름은 src/lib/order-form.js 가 준다. 예전 id 는 아래 그대로.
+  const orderForm = orderFormName(sku, lang);
+  if (orderForm) return orderForm;
   try {
     const p = sku ? (await getCollection('products')).find((x) => x.id === sku) : undefined;
     if (p) return lang === 'ko' ? String(p.data.name) : String((p.data as Record<string, unknown>).name_en ?? p.data.name);

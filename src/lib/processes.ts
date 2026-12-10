@@ -10,7 +10,6 @@ import {
   materialValue,
   materialSortKey,
   materialLabel,
-  PRODUCT_MAT_FILTER as PRODUCT_MAT_FILTER_RAW,
   EVAPORATOR_ONLY,
   QUOTE_FORM_EXCLUDED,
 } from './material-value.js';
@@ -20,10 +19,11 @@ import {
   DELIVERY_NEEDS_SHIPPING as DELIVERY_NEEDS_SHIPPING_RAW,
 } from './quote-fields.js';
 
-// 물질의 소재 분류. 제품(Oxides/Nitrides/Metals)에 맞는 물질만 보여주는 데 쓴다.
-// 'gas' 는 플라즈마 공정의 가스라 분류와 무관하게 항상 노출.
+// 물질의 소재 분류. 견적 폼 물질 드롭다운에서 선택지를 분류별로 묶어 보여주는 데 쓴다(걸러 내지는 않는다 —
+// 12-10 부터 견적 폼은 박막 주문서 하나라 모든 물질을 그대로 보인다).
+// 'gas' 는 플라즈마·열처리 공정의 가스.
 // 'Semiconductor' 는 라이브러리 분류(Si)를 그대로 받은 것 — content.config.ts 의 category enum 과 같다.
-// 'Multilayer' 는 다층막(OMO) 분류 — 제품 페이지 multilayers 는 필터가 null(전체 노출)이다.
+// 'Multilayer' 는 다층막(OMO) 분류.
 export type MatCat = 'Oxide' | 'Nitride' | 'Metal' | 'Semiconductor' | 'Multilayer' | 'gas';
 
 export type ProcessDef = {
@@ -127,12 +127,6 @@ export const MEASUREMENTS: ProcessDef[] = [
   { name: 'Raman', unit: null, materials: [], isMeasurement: true },
 ];
 
-// 제품 ID(products/*.json 파일명) → 물질 소재 분류 매핑.
-// 이 제품의 공정 물질 드롭다운에 어떤 분류를 보여줄지 결정한다.
-// 실체는 material-value.js 에 있다 — CTA 가 보내는 제품 페이지(CATEGORY_TO_PRODUCT)와
-// 짝을 이뤄야 하고, 그 정합을 node 검증 스크립트가 확인해야 하기 때문. 여기서는 타입만 입힌다.
-export const PRODUCT_MAT_FILTER = PRODUCT_MAT_FILTER_RAW as Record<string, MatCat[] | null>;
-
 // 기판 종류/크기/전달 — [값(영문 고정), 한글 라벨]. 값은 데이터로 저장, 라벨만 언어별 표시.
 export const SUBSTRATES: [string, string][] = [
   ['Silicon', 'Silicon'],
@@ -148,7 +142,7 @@ export const SUBSTRATE_SIZES: { value: string; en: string; ko: string }[] = [
 ];
 
 // 기판 전달 방식 — 실체는 quote-fields.js 에 있다(node 검증 스크립트가 빌드 없이 읽어야 하므로).
-// 여기서는 타입만 입혀 다시 내보낸다. material-value.js ↔ PRODUCT_MAT_FILTER 와 같은 구조다.
+// 여기서는 타입만 입혀 다시 내보낸다.
 export const DELIVERY_METHODS = DELIVERY_METHODS_RAW as { value: string; en: string; ko: string; needsShipping?: boolean }[];
 /** 서버 검증용 허용값 목록. */
 export const DELIVERY_VALUES = DELIVERY_VALUES_RAW as string[];

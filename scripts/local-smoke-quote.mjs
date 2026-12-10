@@ -28,6 +28,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { FORBIDDEN_CUSTOMER_KEYS } from '../src/lib/quote-customer.js';
 import { recipeCandidates } from '../src/lib/quote-map.js';
+import { ORDER_FORM_SKU, ORDER_FORM_NAME } from '../src/lib/order-form.js';
 import { VIEW_FORBIDDEN_KEYS } from '../src/lib/quote-revision.js';
 
 const BASE = 'http://127.0.0.1:8787';
@@ -76,7 +77,7 @@ const estimateForm = (c, sub = {}) => ({
   substrateType: 'Silicon', substrateSize: '4inch', substrateGrade: '', locale: 'ko', ...sub,
 });
 const inquiryBody = (c, seen, extra = {}) => ({
-  type: 'quote', product: 'multilayers', productName: 'Multilayers', name: 'SMOKE TEST', email: 'smoke@test.local',
+  type: 'quote', product: ORDER_FORM_SKU, productName: ORDER_FORM_NAME.ko, name: 'SMOKE TEST', email: 'smoke@test.local',
   privacy: 'agreed', material: c.material, locale: 'ko', details: '자동 견적 로컬 점검(SMOKE TEST)',
   detailsJson: JSON.stringify({
     v: 1, delivery: 'direct', preFilm: false, preFilmNote: '', sampleCount: '5',

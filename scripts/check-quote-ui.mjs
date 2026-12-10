@@ -1,7 +1,7 @@
 // scripts/check-quote-ui.mjs — 견적 폼 산출물 게이트 (npm run build 뒤)
 //
 // 운영 스위치 '자동 견적'이 꺼진 기본 화면 = 지금 화면(+ 숨은 요소)임을 산출물로 보장한다.
-// 제품 페이지 10개(ko 포함)에서:
+// 견적 폼이 있는 페이지 4개(박막 주문서 · 웨이퍼 제품 페이지, ko 포함)에서:
 //   · [예상 견적 보기](#quote-estimate-run) 있음·hidden · 결과 상자(#quote-estimate-result) hidden
 //   · name="estimateSeenKrw" 정확히 1개
 //   · [견적 요청서 다운로드](#quote-print) 있음·hidden 아님 · 다운로드 안내(#q-download-hint) 있음·hidden 아님
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { SUBSTRATE_GRADES } from '../src/lib/quote-fields.js';
 
 const PAGES = [];
-for (const p of ['metals', 'multilayers', 'nitrides', 'oxides', 'wafers']) PAGES.push(`product/${p}/index.html`, `ko/product/${p}/index.html`);
+for (const p of ['thin-film', 'wafers']) PAGES.push(`product/${p}/index.html`, `ko/product/${p}/index.html`);
 
 const errs = [];
 // 고객 화면에서 'PDF 를 첨부해 메일로 보낸다'고 약속하는 문구(한/영) — 제품 페이지 · 홈 · 견적 완료 화면에 없어야 한다

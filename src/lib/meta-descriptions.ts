@@ -17,21 +17,10 @@ type Loc = 'ko' | 'en';
 export const META_DESC_LIMIT = 160;
 
 const TEMPLATES: Record<string, Record<Loc, string>> = {
-  'product/oxides': {
-    ko: '산화물 박막 맞춤 증착 서비스 — 스퍼터·ALD로 {oxides:7} 박막을 2~6인치 기판에 증착합니다. 소량 R&D부터 온라인으로 견적을 요청하세요.',
-    en: 'Custom oxide thin-film deposition by sputtering and ALD — {oxides:6}, on 2–6 inch substrates. Small-batch R&D welcome.',
-  },
-  'product/nitrides': {
-    ko: '질화물 박막 맞춤 증착 서비스 — 스퍼터로 {nitrides:6} 박막을 증착합니다. 압전·강유전, 초전도 단광자 검출기, 광도파로·패시베이션 용도로 온라인 견적을 요청하세요.',
-    en: 'Custom nitride thin-film deposition by sputtering — {nitrides:6}. Piezoelectric, ferroelectric, superconducting and waveguide films.',
-  },
-  'product/metals': {
-    ko: '금속 박막 맞춤 증착 서비스 — 스퍼터·증발·ALD로 {metals:8} 박막을 증착합니다. 전극·배선, 접착층, 확산 방지막 용도로 온라인 견적을 요청하세요.',
-    en: 'Custom metal thin-film deposition by sputtering, evaporation and ALD — {metals:7}. Electrodes, adhesion layers, diffusion barriers.',
-  },
-  'product/multilayers': {
-    ko: '다층 박막 맞춤 증착 서비스 — 산화물·질화물·금속·반도체 {count}종을 원하는 순서로 적층합니다. DBR 고반사 미러(Si/SiO₂/TiO₂), 전극-절연막-전극 커패시터, 초전도·광도파로 적층 등 공정 시퀀스를 직접 구성하고 열처리·분석까지 지정해 온라인 견적을 요청하세요.',
-    en: 'Custom multilayer deposition — stack any of {count} oxide, nitride, metal and semiconductor films in your own order, from DBR mirrors to capacitor stacks.',
+  // /product/thin-film — 박막 주문서(코팅 4종 견적 폼을 한 페이지로 합친 것, 2026-12-10).
+  'product/thin-film': {
+    ko: '박막 주문서 — 스퍼터·ALD·증발로 {oxides:5} 산화물과 질화물·금속 박막, 다층 적층을 맞춤 증착합니다. 기판·공정 순서·분석 항목을 적어 온라인으로 견적을 요청하세요.',
+    en: 'Thin-film order form — custom sputtering, ALD and evaporation of {oxides:5}, plus nitrides, metals and multilayer stacks.',
   },
   // /product/wafers — 베어·박막 증착 웨이퍼 안내(맞춤 박막 코팅은 견적). /wafers 목록의 'wafers' 와 다른 문장.
   'product/wafers': {
@@ -71,8 +60,8 @@ export async function metaDescriptionFor(key: string, locale: string): Promise<s
   const lists: Record<string, string[]> = {
     oxides: m.oxides, nitrides: m.nitrides, metals: m.metals, multilayers: m.multilayers,
   };
-  // 전체 {metals} 뒤에는 반도체(Si)를 덧붙인다 — 금속 제품 페이지가 Si 도 함께 받기 때문
-  // (CATEGORY_TO_PRODUCT 에서 Semiconductor → metals 로 매핑돼 있다).
+  // 전체 {metals} 뒤에는 반도체(Si)를 덧붙인다 — 라이브러리에 반도체 분류가 Si 하나뿐이라 금속과 함께 나열한다
+  // (예전 금속 제품 페이지가 Si 를 함께 받던 묶음. 12-10 부터 견적 폼은 박막 주문서 하나다).
   // 개수 제한 {metals:N} 은 금속만 세고 Si 는 붙이지 않는다.
   const metalsWithSi = m.semiconductors.length
     ? `${joinFormulas(m.metals)}${isKo ? ' 및 ' : ' and '}${joinFormulas(m.semiconductors)}`

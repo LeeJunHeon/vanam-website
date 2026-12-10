@@ -1,0 +1,47 @@
+---
+// 박막 주문서(/product/thin-film/ · /ko/product/thin-film/) — 2026-12-09 홈페이지 개선안 3번.
+// 제품 분류 4곳(산화물·질화물·금속·다층)이 저마다 갖던 견적 폼을 이 한 페이지로 합쳤다.
+// 주소·접수 기록 값(product_sku · 상품 이름)의 단일 출처는 src/lib/order-form.js, 검사는 scripts/check-order-form.mjs.
+// 사진·가격 자리·[견적 요청 ↓] 버튼은 없다 — 폼의 제목이 곧 페이지 제목(h1)이다(QuoteForm pageTitle).
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import siteData from '../../data/site.json';
+import { localePath } from '../../lib/site-path.js';
+import QuoteForm from '../QuoteForm.astro';
+import { metaDescriptionFor } from '../../lib/meta-descriptions';
+import { breadcrumbNode, NAV } from '../../lib/structured-data';
+import { orderFormTitle } from '../../lib/page-titles.js';
+import { ORDER_FORM_SKU, ORDER_FORM_NAME, ORDER_FORM_PATH } from '../../lib/order-form.js';
+
+const locale = Astro.currentLocale ?? 'en';
+const site = siteData[locale] ?? siteData.en;
+const isKo = locale === 'ko';
+const base = isKo ? '/ko' : '';
+const q = site.quote.form;
+const heading = q.orderFormTitle;
+
+const metaDesc = await metaDescriptionFor('product/thin-film', locale);
+// 구조화 데이터: 홈 › 제품 › 화면 제목(h1). ProductDetail 과 같은 방식.
+const nav = isKo ? NAV.ko : NAV.en;
+const crumbLd = breadcrumbNode([
+  { name: nav.home, url: `${base}/` },
+  { name: nav.product, url: `${base}/product/` },
+  { name: heading, url: localePath(locale, ORDER_FORM_PATH) },
+]);
+---
+
+<BaseLayout title={orderFormTitle(locale)} description={metaDesc}>
+  <section class="relative v-wrap py-28 md:py-32">
+    <a href={localePath(locale, '/product')} class="text-sm text-ink/50 transition hover:text-accent">← {site.shop.backToShop}</a>
+
+    <QuoteForm product={{ id: ORDER_FORM_SKU }} productName={ORDER_FORM_NAME[isKo ? 'ko' : 'en']} heading={heading} pageTitle>
+      {/* 폼 머리 안내 세 줄. 납기·배송 줄은 예전 제품 분류 페이지(ProductDetail)에 있던 안내를 옮긴 것이다 —
+          FAQ F06·F08 이 "상품 페이지에 … 안내되어 있다"고 쓰는 근거라 빼면 안 된다(src/data/faq.json). */}
+      <Fragment slot="notes">
+        <p id="quote-notice" class="mt-3 text-base font-bold leading-relaxed text-ink/80">{q.moqNotice}</p>
+        <p id="quote-lead-time" class="mt-1 text-base leading-relaxed text-ink/60">{q.leadTimeNote}</p>
+        <p id="quote-shipping-note" class="mt-1 text-base leading-relaxed text-ink/60">{site.shop.shippingNote}</p>
+      </Fragment>
+    </QuoteForm>
+  </section>
+  <script type="application/ld+json" is:inline set:html={JSON.stringify(crumbLd)} />
+</BaseLayout>

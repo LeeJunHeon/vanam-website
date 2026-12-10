@@ -94,7 +94,7 @@ function urlPath(file) {
 function kindOf(p) {
   const q = p.replace(/^\/ko(?=\/)/, '').replace(/^\/ko$/, '/');
   if (/^\/product\/?$/.test(q)) return 'product';
-  if (/^\/product\/(oxides|nitrides|metals|multilayers|wafers)\/?$/.test(q)) return 'category';
+  if (/^\/product\/(thin-film|wafers)\/?$/.test(q)) return 'category';
   if (/^\/wafers\/?$/.test(q)) return 'waferlist';
   if (/^\/wafers\/[^/]+\/?$/.test(q)) return 'waferdetail';
   if (/^\/materials\/m\d+\/?$/.test(q)) return 'material';

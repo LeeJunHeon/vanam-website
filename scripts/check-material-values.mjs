@@ -15,7 +15,9 @@
 //   ③ 파생 value 중복 없음 (같은 방식 안에서)
 //   ④ VALUE_EXCEPTIONS 에 죽은 항목 없음 (정규화만으로 충분한데 예외로 적어둔 것)
 //      + LEGACY_ALIASES(옛 링크 별칭): 현재 소재와 안 겹침 · 가리키는 value 가 옵션에 존재 · materialValue 가 그대로 반환
-//   ⑤ CTA↔필터 정합: 소재의 CTA 가 향하는 제품 페이지의 필터가 그 소재의 분류를 통과시킨다
+//   ⑤ CTA 프리필 정합: 견적 폼 제외가 아닌 모든 소재의 프리필(?material=&system=)이 그 공정(formProcessFor) 선택지에 있다
+//      + 빌드 결과가 있으면 소재 페이지의 ?material= 링크가 전부 그 언어의 박막 주문서(src/lib/order-form.js) 주소로 시작한다
+//      (12-10 전에는 소재 분류 → 제품 페이지 → 그 페이지 물질 필터 정합을 봤다 — 견적 폼이 박막 주문서 하나로 합쳐져 필터가 없어졌다)
 //   ⑥ Evaporator 전용(EVAPORATOR_ONLY): 라이브러리에 sputter 로 실재 · Sputter 선택지에 없음 ·
 //      프리필 규칙(formProcessFor)이 Evaporator 로 보냄 · 나머지 소재는 기본 공정 그대로
 //   ⑦ 견적 폼 제외(QUOTE_FORM_EXCLUDED, 12-09 OMO): 라이브러리에 실재 · 파생 옵션에 없음 ·
@@ -24,8 +26,10 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ORDER_FORM_PATH } from '../src/lib/order-form.js';
+import { localePath } from '../src/lib/site-path.js';
 // 파생에 쓰는 함수 그대로 가져온다 — 검증이 별도 규칙을 다시 구현하면 게이트가 아니라 사본이 된다.
-import { materialValue, materialSortKey, VALUE_EXCEPTIONS, MERGED_FORMS, LEGACY_ALIASES, DISPLAY_LABELS, materialLabel, CATEGORY_TO_PRODUCT, PRODUCT_MAT_FILTER, SYSTEM_TO_PROCESS, EVAPORATOR_ONLY, formProcessFor, QUOTE_FORM_EXCLUDED, quoteParams } from '../src/lib/material-value.js';
+import { materialValue, materialSortKey, VALUE_EXCEPTIONS, MERGED_FORMS, LEGACY_ALIASES, DISPLAY_LABELS, materialLabel, SYSTEM_TO_PROCESS, EVAPORATOR_ONLY, formProcessFor, QUOTE_FORM_EXCLUDED, quoteParams } from '../src/lib/material-value.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MAT_DIR = join(ROOT, 'src/content/materials');
@@ -164,26 +168,50 @@ if (!deadExceptions.length) console.log(`  ✓ 예외표 ${Object.keys(VALUE_EXC
   if (!labelBad) console.log(`  ✓ 표시 이름 ${library.length}종 = 라이브러리 표기`);
 }
 
-// ⑤ CTA↔필터 정합 — "링크는 열리는데 프리필만 안 되는" 조합을 막는다.
-// 0907b 의 Si 가 그랬다: 분류가 Semiconductor 인데 금속 페이지 필터가 Metal 만 통과시켜
-// CTA 는 살아 있고 소재만 드롭다운에서 사라졌다. 분류가 새로 생길 때마다 여기서 걸린다.
-const ctaMismatch = [];
-for (const m of library) {
-  const product = CATEGORY_TO_PRODUCT[m.category];
-  if (!product) continue;   // 매핑 없는 분류는 /contact 폴백 — 프리필 대상이 아니다
-  const filter = PRODUCT_MAT_FILTER[product];
-  if (filter === null || filter === undefined) continue;  // null = 전체 노출
-  if (!filter.includes(m.category)) ctaMismatch.push(`${m.id}/${m.formula}(${m.category}) → /product/${product}`);
-}
-if (ctaMismatch.length) {
-  fail(`CTA 가 향하는 제품 페이지의 필터가 그 분류를 막는다 ${ctaMismatch.length}건: ${ctaMismatch.join(', ')}`
-    + ` (material-value.js 의 CATEGORY_TO_PRODUCT / PRODUCT_MAT_FILTER 를 맞출 것)`);
-} else {
-  const toProduct = library.filter((m) => CATEGORY_TO_PRODUCT[m.category]);
-  const linked = toProduct.filter((m) => !isExcluded(materialValue(m.formula))).length;
-  console.log(`  ✓ CTA↔필터 정합: 프리필 링크 ${linked}종 전부 해당 페이지 드롭다운에 존재`
-    + (toProduct.length > linked ? ` (견적 폼 제외 ${toProduct.length - linked}종은 프리필 없이 #quote — ⑦)` : '')
-    + (toProduct.length < library.length ? ` (/contact 폴백 ${library.length - toProduct.length}종)` : ''));
+// ⑤ CTA 프리필 정합 — "링크는 열리는데 프리필만 안 되는" 조합을 막는다.
+// 0907b 의 Si 가 그랬다(분류 필터가 소재를 드롭다운에서 지웠다). 12-10 부터 견적 폼은 박막 주문서 하나이고 필터가 없지만,
+// 프리필은 formProcessFor 가 고른 공정(Sputter·ALD·Evaporator)의 선택지에 그 value 가 있어야 성공한다 — 그것을 소재마다 본다.
+{
+  let ctaBad = 0;
+  const optionsOf = {
+    Sputter: new Set(derived.Sputter.map((m) => m.value)),
+    ALD: new Set(derived.ALD.map((m) => m.value)),
+    Evaporator: new Set(evapRouted.map((m) => m.value)),
+  };
+  const linked = library.filter((m) => !isExcluded(materialValue(m.formula)));
+  const miss = [];
+  for (const m of linked) {
+    const proc = formProcessFor(m.system, m.formula);
+    const opts = optionsOf[proc];
+    if (!opts || !opts.has(materialValue(m.formula))) miss.push(`${m.id}/${m.formula}(${m.system}) → ${proc || '(공정 없음)'}`);
+  }
+  if (miss.length) { fail(`프리필 링크가 가리키는 공정 선택지에 그 물질이 없다 ${miss.length}건: ${miss.join(', ')}`); ctaBad++; }
+  // 빌드 결과가 있으면 소재 페이지(EN·KO)의 실제 프리필 링크가 전부 그 언어의 박막 주문서로 가는지 본다
+  const DIST = join(ROOT, 'dist/client');
+  let links = 0;
+  if (existsSync(DIST)) {
+    const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name)) : e.name === 'index.html' ? [join(dir, e.name)] : []);
+    for (const [loc, sub] of [['en', 'materials'], ['ko', 'ko/materials']]) {
+      const want = localePath(loc, ORDER_FORM_PATH) + '?material=';
+      const dir = join(DIST, sub);
+      if (!existsSync(dir)) continue;
+      for (const f of walk(dir)) {
+        // ko 아래는 en 쪽 walk 에 섞이지 않는다(dist/client/materials 와 dist/client/ko/materials 는 다른 폴더)
+        const html = readFileSync(f, 'utf8');
+        for (const mm of html.matchAll(/href="([^"]*\?material=[^"]*)"/g)) {
+          links++;
+          const href = mm[1].replaceAll('&amp;', '&');
+          if (!href.startsWith(want)) { fail(`${f.slice(ROOT.length)}: 프리필 링크가 박막 주문서(${want}…)가 아니다 → ${href}`); ctaBad++; }
+        }
+      }
+    }
+  }
+  if (!ctaBad) {
+    console.log(`  ✓ CTA 프리필 정합: 프리필 링크 ${linked.length}종 전부 해당 공정 드롭다운에 존재`
+      + (library.length > linked.length ? ` (견적 폼 제외 ${library.length - linked.length}종은 프리필 없이 #quote — ⑦)` : '')
+      + (links ? ` · 소재 페이지 프리필 링크 ${links}건 모두 박막 주문서` : ' (빌드 결과 없음 — HTML 확인 생략)'));
+  }
 }
 
 // ⑥ Evaporator 전용 물질 — Sputter 에서 빼서 Evaporator 로 보내는 목록이 살아 있는지

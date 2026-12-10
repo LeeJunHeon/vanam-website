@@ -8,9 +8,10 @@ import siteData from '../../data/site.json';
 import company from '../../data/company.json';
 import FaqSection from '../FaqSection.astro';
 import { metaDescriptionFor } from '../../lib/meta-descriptions';
-import { canonicalPath } from '../../lib/site-path.js';
+import { localePath } from '../../lib/site-path.js';
+import { ORDER_FORM_PATH } from '../../lib/order-form.js';
 const locale = Astro.currentLocale ?? 'en';
-// 데이터(site.json)에 적힌 내부 주소는 정식 주소(끝 슬래시)로 바로잡아 건다 — 규칙은 src/lib/site-path.js 한 곳
+// '견적 및 공정 의뢰' 링크는 박막 주문서로 — 주소는 src/lib/order-form.js, 정식 주소(끝 슬래시) 규칙은 src/lib/site-path.js
 const site = siteData[locale] ?? siteData.en;
 const c = site.contact;
 const f = c.form;
@@ -79,7 +80,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
       <p class="mt-6 max-w-xl text-base leading-relaxed text-ink/60">{c.intro}</p>
       {c.introCta && (
         <p class="mt-5 leading-snug">
-          <a href={canonicalPath(c.introCtaHref)} class="text-2xl font-bold text-accent underline underline-offset-4 transition hover:text-accent/80">{c.introCta}</a>
+          <a href={localePath(locale, ORDER_FORM_PATH)} class="text-2xl font-bold text-accent underline underline-offset-4 transition hover:text-accent/80">{c.introCta}</a>
         </p>
       )}
     </div>

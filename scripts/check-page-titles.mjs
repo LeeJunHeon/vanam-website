@@ -4,7 +4,7 @@
 //   컴포넌트가 접미사를 빼먹어도 화면은 멀쩡해서 아무도 모른다. 기대값을 여기(게이트 데이터)에 따로 두고 빌드 결과와 대조한다.
 //
 // 검사(빌드 결과 dist/client):
-//   ① 아래 EXPECTED 표의 30개 페이지 <title> 이 표와 정확히 같다.
+//   ① 아래 EXPECTED 표의 24개 페이지 <title> 이 표와 정확히 같다.
 //   ② 소재 상세 114개(57종 × EN·KO)의 <title> 이 규칙과 같다 — 기대값은 소재 데이터(src/content/materials)에서 여기서 따로 만든다.
 //        영문:   {name} ({formula}) Thin Film — {PVD|ALD} | VanaM          (Multilayer 는 Thin Film → Multilayer)
 //        한국어: {name_ko} ({formula}) 박막 — {PVD|ALD} 증착 | 반암(VanaM)   (Multilayer 는 박막 → 다층막)
@@ -25,14 +25,9 @@ const DIST = argDist >= 0 ? path.resolve(process.argv[argDist + 1]) : path.join(
 const EXPECTED = {
   '/product/': 'Product & Solution — Thin Films, Wafers, Analysis & Equipment | VanaM',
   '/ko/product/': '제품 · 솔루션 — 박막·웨이퍼·분석·장비 | 반암(VanaM)',
-  '/product/oxides/': 'Oxides — Custom Oxide Thin-Film Deposition | VanaM',
-  '/ko/product/oxides/': '산화물 박막 — 맞춤 증착 | 반암(VanaM)',
-  '/product/nitrides/': 'Nitrides — Custom Nitride Thin-Film Deposition | VanaM',
-  '/ko/product/nitrides/': '질화물 박막 — 맞춤 증착 | 반암(VanaM)',
-  '/product/metals/': 'Metals — Custom Metal Thin-Film Deposition | VanaM',
-  '/ko/product/metals/': '금속 박막 — 맞춤 증착 | 반암(VanaM)',
-  '/product/multilayers/': 'Multilayers — Custom Multilayer Thin-Film Stacks | VanaM',
-  '/ko/product/multilayers/': '다층 박막 — 맞춤 적층 | 반암(VanaM)',
+  // 박막 주문서(12-10 — 제품 분류 4곳의 견적 폼을 한 페이지로 합쳤다)
+  '/product/thin-film/': 'Thin-Film Order Form — Custom Oxide, Nitride, Metal & Multilayer Deposition | VanaM',
+  '/ko/product/thin-film/': '박막 주문서 — 산화물·질화물·금속·다층 박막 맞춤 증착 | 반암(VanaM)',
   '/product/wafers/': 'Wafers — Bare & Thin-Film-Coated | VanaM',
   '/ko/product/wafers/': '웨이퍼 — 베어·박막 코팅 웨이퍼 | 반암(VanaM)',
   '/wafers/': 'Wafers — Silicon, Oxide & Sapphire, Buy Online | VanaM',

@@ -65,11 +65,11 @@ console.log('✓ 번들 확인 — 구글챗 알림 꺼짐(CHAT_MODE_OFF) · 웹
   console.log('✓ 번들 확인 — 고객 메일 테스트 모드(MAIL_MODE_TEST · @vanam.co.kr 주소로만) · 비밀값 0건');
 }
 {
-  const page = join('dist', 'client', 'ko', 'product', 'multilayers', 'index.html');
+  const page = join('dist', 'client', 'ko', 'product', 'thin-film', 'index.html');
   if (!existsSync(page) || !readFileSync(page, 'utf8').includes(`data-sitekey="${TURNSTILE_SITEKEY_TEST}"`)) {
     die(`${page} 에 Turnstile 로컬 테스트 키가 없습니다 — 로컬 폼 제출 시험이 안 됩니다.`);
   }
-  console.log('✓ 번들 확인 — Turnstile 로컬 테스트 키(제품 페이지)');
+  console.log('✓ 번들 확인 — Turnstile 로컬 테스트 키(박막 주문서)');
 }
 
 // ── dotenv 최소 파서 (키=값, 따옴표 벗김) ─────────────────────────────────

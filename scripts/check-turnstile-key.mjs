@@ -2,7 +2,7 @@
 //
 // 로컬 테스트 키(항상 통과)가 운영에 나가면 로봇 확인이 사실상 꺼진다. 이 게이트는:
 //   (a) 소스: 두 키 문자열은 src/lib/turnstile-key.js 에만
-//   (b) 산출물: 이 실행 환경의 기대 키(turnstileSitekeyAtBuild(process.env))가 제품 페이지 10개·문의 페이지 2개에 있고,
+//   (b) 산출물: 이 실행 환경의 기대 키(turnstileSitekeyAtBuild(process.env))가 견적 폼 페이지 4개(박막 주문서·웨이퍼 제품, ko 포함)·문의 페이지 2개에 있고,
 //       다른 키는 dist/client·dist/server 전체에서 0건
 //   (c) turnstileSitekeyAtBuild 단위 사례
 // check-chat-guard 처럼 실행 환경의 기대값으로 판정한다(Cloudflare 빌드는 운영 키, npm run local 은 테스트 키).
@@ -45,7 +45,7 @@ for (const [label, env, want] of CASES) if (tryKey(env) !== want) errs.push(`단
 let expected = null;
 try { expected = turnstileSitekeyAtBuild(process.env); } catch (e) { errs.push(`이 환경의 기대 키를 정할 수 없다: ${e.message}`); }
 const PAGES = [];
-for (const p of ['metals', 'multilayers', 'nitrides', 'oxides', 'wafers']) PAGES.push(`product/${p}/index.html`, `ko/product/${p}/index.html`);
+for (const p of ['thin-film', 'wafers']) PAGES.push(`product/${p}/index.html`, `ko/product/${p}/index.html`);
 PAGES.push('contact/index.html', 'ko/contact/index.html');
 if (!existsSync('dist/client') || !existsSync('dist/server')) errs.push('dist 가 없다 — npm run build 뒤에 실행하세요');
 else if (expected) {

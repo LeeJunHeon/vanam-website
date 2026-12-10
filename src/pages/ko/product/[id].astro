@@ -1,10 +1,13 @@
 ---
 import { getCollection } from 'astro:content';
+import { usesOrderForm } from '../../../lib/order-form.js';
 import ProductDetail from '../../../components/pages/ProductDetail.astro';
 export async function getStaticPaths() {
   const products = await getCollection('products');
   return products
-    .filter((p) => p.data.published)
+    // 코팅 서비스 4종(category 'coating')은 상세 페이지를 만들지 않는다 — 견적은 박막 주문서(/product/thin-film/) 한 곳이 받고,
+    // 옛 주소는 public/_redirects 에서 301 로 넘긴다(src/lib/order-form.js). 남는 것은 wafers.
+    .filter((p) => p.data.published && !usesOrderForm(p.data))
     .map((p) => ({ params: { id: p.id }, props: { product: p } }));
 }
 const { product } = Astro.props;

@@ -6,6 +6,7 @@ import { Image } from 'astro:assets';
 import type { ImageMetadata } from 'astro';
 import siteData from '../../data/site.json';
 import { localePath } from '../../lib/site-path.js';
+import { ORDER_FORM_PATH, usesOrderForm } from '../../lib/order-form.js';
 import company from '../../data/company.json';
 import { formatUsd } from '../../lib/price';
 import { productServicesNode, breadcrumbNode, NAV } from '../../lib/structured-data';
@@ -103,7 +104,8 @@ const servicesLd = productServicesNode({
     description: s.intro.split(/(?<=[.])\s+/).pop(),
     categories: products
       .filter((p) => p.data.category === 'coating')
-      .map((p) => ({ name: name(p), description: summary(p), url: `${base}/product/${p.id}/` })),
+      // 코팅 4종은 상세 페이지 없이 박막 주문서 한 곳에서 견적을 받는다(src/lib/order-form.js)
+      .map((p) => ({ name: name(p), description: summary(p), url: localePath(locale, ORDER_FORM_PATH) })),
   },
   wafers: waferCard
     ? { name: name(waferCard), description: summary(waferCard) }
@@ -159,8 +161,11 @@ const crumbLd = breadcrumbNode([
         <div class="v-reveal mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {products.map((p) => {
             const img = p.data.image ? productImages[p.data.image]?.default : undefined;
-            // 'wafer' 분류 상품(=Wafers 카드)은 상세가 아니라 웨이퍼 목록(/wafers)으로 이동
-            const href = p.data.category === 'wafer' ? lhref('/wafers') : lhref(`/product/${p.id}`);
+            // 'wafer' 분류 상품(=Wafers 카드)은 상세가 아니라 웨이퍼 목록(/wafers)으로 이동.
+            // 코팅 서비스 4종(usesOrderForm)은 상세 페이지 없이 박막 주문서(src/lib/order-form.js)로 모은다.
+            const href = p.data.category === 'wafer' ? lhref('/wafers')
+              : usesOrderForm(p.data) ? lhref(ORDER_FORM_PATH)
+              : lhref(`/product/${p.id}`);
             return (
               <article data-cat={p.data.category}
                 class="product-card group flex flex-col overflow-hidden rounded-xl border border-ink/10 bg-ink/[0.02] transition hover:border-accent/50">

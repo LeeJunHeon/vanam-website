@@ -9,6 +9,7 @@ import company from '../../data/company.json';
 import { getCollection } from 'astro:content';
 import { SUBSTRATE_SIZES, DELIVERY_METHODS } from '../../lib/processes';
 import siteData from '../../data/site.json';
+import { ORDER_FORM_SKU, ORDER_FORM_NAME } from '../../lib/order-form.js';
 
 const locale = (Astro.currentLocale ?? 'en') as 'ko' | 'en';
 const isKo = locale === 'ko';
@@ -38,6 +39,9 @@ const productNames: Record<string, string> = Object.fromEntries([
     w.id,
     isKo ? w.data.name : ((w.data as Record<string, unknown>).name_en as string ?? w.data.name),
   ]),
+  // 박막 주문서(12-10) 접수 건 — 카탈로그(products)에 없는 id 라 여기서 이름을 준다(src/lib/order-form.js).
+  // 예전 id(oxides·nitrides·metals·multilayers)는 지금처럼 위의 카탈로그가 맡는다.
+  [ORDER_FORM_SKU, ORDER_FORM_NAME[locale]],
 ]);
 
 const t = isKo

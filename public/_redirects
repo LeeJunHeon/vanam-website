@@ -104,6 +104,27 @@
 /sitemap_index.xml     /sitemap-index.xml   301
 /wp-sitemap.xml        /sitemap-index.xml   301
 
+# ── 제품 분류 → 박막 주문서 (2026-12-10, 홈페이지 개선안 3번) ──
+#    제품 분류 4곳(산화물·질화물·금속·다층)의 견적 폼을 박막 주문서 한 페이지로 합쳐 상세 페이지가 없어졌다.
+#    옛 주소의 링크·북마크·검색 순위를 박막 주문서로 넘긴다(src/lib/order-form.js · 검사: scripts/check-order-form.mjs).
+#    대상은 끝 슬래시 포함 — 301 한 번에 끝나게.
+/product/oxides/           /product/thin-film/   301
+/product/oxides            /product/thin-film/   301
+/product/nitrides/         /product/thin-film/   301
+/product/nitrides          /product/thin-film/   301
+/product/metals/           /product/thin-film/   301
+/product/metals            /product/thin-film/   301
+/product/multilayers/      /product/thin-film/   301
+/product/multilayers       /product/thin-film/   301
+/ko/product/oxides/        /ko/product/thin-film/   301
+/ko/product/oxides         /ko/product/thin-film/   301
+/ko/product/nitrides/      /ko/product/thin-film/   301
+/ko/product/nitrides       /ko/product/thin-film/   301
+/ko/product/metals/        /ko/product/thin-film/   301
+/ko/product/metals         /ko/product/thin-film/   301
+/ko/product/multilayers/   /ko/product/thin-film/   301
+/ko/product/multilayers    /ko/product/thin-film/   301
+
 # ════════════════════════════════════════════════════
 # 스플랫 규칙 — 반드시 파일 맨 아래
 # ════════════════════════════════════════════════════

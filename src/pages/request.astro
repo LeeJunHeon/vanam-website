@@ -1,13 +1,18 @@
 ---
 // 공정 의뢰 바로가기 — 고객에게 이미 보낸 링크 https://vanam.co.kr/request (그래서 페이지는 남긴다)
-// 브라우저 첫 언어가 한국어면 /ko/product/, 그 밖에는 /product/(제품 목록)로 바로 넘긴다.
+// 브라우저 첫 언어가 한국어면 /ko/product/thin-film/, 그 밖에는 /product/thin-film/(박막 주문서)로 바로 넘긴다.
+// 주소는 src/lib/order-form.js 의 ORDER_FORM_PATH 에서 만든다(스크립트에는 define:vars 로 넘긴다).
 // 링크 뒤에 붙인 다른 쿼리(utm 등)와 해시는 그대로 넘긴다(request 파라미터는 붙이지 않는다).
 // 검색 비노출: 아래 robots noindex + 사이트맵 제외(src/lib/seo-noindex.ts 의 '/request').
 // BaseLayout 을 쓰지 않는 이유: 사람이 보는 시간이 거의 0 인 중간 단계라 머리·꼬리·폰트를 받을 필요가 없다.
 // 링크 미리보기(카톡·메일 등)는 스크립트를 실행하지 않으므로 이 페이지의 제목·설명·이미지가 보인다.
+import { localePath } from '../lib/site-path.js';
+import { ORDER_FORM_PATH } from '../lib/order-form.js';
 const SITE = 'https://vanam.co.kr';
+const koHref = localePath('ko', ORDER_FORM_PATH);
+const enHref = localePath('en', ORDER_FORM_PATH);
 const title = '공정 의뢰 · Request a quote | VanaM';
-const desc = '산화물·질화물·금속·다층 박막 증착 서비스 목록에서 원하는 서비스를 골라 견적을 요청하세요. Browse our thin-film deposition services and request a quote.';
+const desc = '박막 주문서에서 산화물·질화물·금속·다층 박막 증착 견적을 요청하세요. Request a quote for oxide, nitride, metal and multilayer thin-film deposition on our thin-film order form.';
 ---
 <!doctype html>
 <html lang="ko">
@@ -27,24 +32,24 @@ const desc = '산화물·질화물·금속·다층 박막 증착 서비스 목�
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
-    <script is:inline>
+    <script is:inline define:vars={{ koHref, enHref }}>
       (function () {
         var lang = ((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase();
-        var base = /^ko(-|$)/.test(lang) ? '/ko/product/' : '/product/';
+        var base = /^ko(-|$)/.test(lang) ? koHref : enHref;
         var q = new URLSearchParams(location.search);
         q.delete('request');
         var rest = q.toString();
         location.replace(base + (rest ? '?' + rest : '') + location.hash);
       })();
     </script>
-    <noscript><meta http-equiv="refresh" content="0; url=/product/" /></noscript>
+    <noscript><meta http-equiv="refresh" content={`0; url=${enHref}`} /></noscript>
     <style is:inline>
       body { margin: 0; min-height: 100dvh; display: grid; place-items: center; text-align: center; font: 15px/1.7 system-ui, -apple-system, 'Segoe UI', sans-serif; }
       a { color: inherit; }
     </style>
   </head>
   <body>
-    <p>제품 목록으로 이동합니다 · Opening our product list<br />
-      <a href="/ko/product/">한국어</a> · <a href="/product/">English</a></p>
+    <p>박막 주문서로 이동합니다 · Opening the thin-film order form<br />
+      <a href={koHref}>한국어</a> · <a href={enHref}>English</a></p>
   </body>
 </html>
