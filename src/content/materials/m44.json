@@ -4,5 +4,39 @@
   "formula": "NbTiN",
   "order": 20,
   "name": "Niobium Titanium Nitride",
-  "name_ko": "나이오븀 티타늄 질화물"
+  "name_ko": "나이오븀 티타늄 질화물",
+  "description": "Niobium titanium nitride (NbTiN) superconducting films by Nb–Ti co-sputtering (DC magnetron, vacuum < 1.0 × 10⁻⁶ Torr, Si (100) substrates). A 10 nm film shows a critical temperature of 11.75 K with 0.54 nm roughness — for superconducting nanowire single-photon detectors, microwave resonators and superconducting quantum circuits. Targets: Nb 99.95 %, 3 in. + Ti 99.99 %, 2 in.",
+  "description_ko": "Nb·Ti 코스퍼터링(DC 마그네트론, 1.0 × 10⁻⁶ Torr 이하, Si (100) 기판)으로 증착하는 초전도 나이오븀 티타늄 질화물(NbTiN) 박막입니다. 두께 10 nm에서 임계온도 11.75 K, 거칠기 0.54 nm를 보이며 초전도 나노와이어 단일광자 검출기, 마이크로파 공진기, 초전도 양자 회로를 겨냥합니다. 타깃: Nb 99.95 %(3인치) + Ti 99.99 %(2인치).",
+  "metaDescription": "Niobium titanium nitride (NbTiN) superconducting films by Nb–Ti co-sputtering — critical temperature 11.75 K at 10 nm, for SNSPDs and quantum circuits.",
+  "metaDescription_ko": "Nb·Ti 코스퍼터링으로 증착하는 초전도 나이오븀 티타늄 질화물(NbTiN) 박막입니다. 두께 10 nm에서 임계온도 11.75 K를 보이며 단일광자 검출기와 양자 회로에 쓰입니다.",
+  "filmSpecs": [
+    "Film-coated by DC magnetron sputtering vacuum < 1.0 × 10⁻⁶ Torr",
+    "Substrate: Si (100)",
+    "Thickness : 10 nm",
+    "Roughness (Rq): 0.54 nm",
+    "Critical Temperature (Tc): 11.75 K",
+    "Film Crystallinity : (111) oriented polycrystals",
+    "Applications : Superconducting Nanowire Single-Photon Detectors, Microwave Resonators, Superconducting Quantum Circuits"
+  ],
+  "band2Title": "Target Specifications",
+  "band2Specs": [
+    "NbTiN co-sputtering",
+    "Niobium (Nb) target — Purity : 99.95% · Diameter : 3”",
+    "Titanium (Ti) target — Purity : 99.99% · Diameter : 2”"
+  ],
+  "figs": [
+    "fig-1.webp",
+    "fig-2.webp",
+    "fig-3.webp"
+  ],
+  "targetImgs": [
+    {
+      "file": "target.webp",
+      "label": "Nb Target"
+    },
+    {
+      "file": "target-ti.webp",
+      "label": "Ti Target"
+    }
+  ]
 }
