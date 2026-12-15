@@ -5,7 +5,7 @@
 export const prerender = false;
 
 import '../../styles/global.css';
-import { isAdmin, adminConfigured } from '../../lib/admin-auth';
+import { isAdmin, adminAuthState } from '../../lib/admin-auth';
 import { db } from '../../lib/db';
 // 이 빌드의 구글챗 알림 켜짐/꺼짐 — 꺼진 빌드(맥미니 빌드 등)가 운영에 올라가면 여기서 바로 보인다.
 // 오류 알림(메일 실패)용 별도 채팅방 — 설정 여부만 본다(웹훅 값은 어디에도 내지 않는다)
@@ -35,7 +35,9 @@ const LOGIN_MSG: Record<string, string> = {
   not_configured: '관리자 비밀번호가 설정되지 않았습니다.',
 };
 const loginMsg = authed ? '' : (LOGIN_MSG[Astro.url.searchParams.get('login') ?? ''] ?? '');
-const configured = adminConfigured();
+// 설정 상태 — 비밀번호가 없는지, 세션 서명 키(SESSION_SECRET)가 없는지에 따라 안내를 나눈다
+const authState = adminAuthState();
+const configured = authState === 'ok';
 const mailReady = gmailConfigured();
 const staffReady = staffNotifyConfigured();
 const alertRoom = alertChannelConfigured();
@@ -261,12 +263,18 @@ const spec = (r: Row) =>
             </>
           ) : (
             <div class="mt-6 rounded-lg border border-warn/30 bg-warn/10 p-4 text-sm leading-relaxed text-warn">
-              <p class="font-semibold">관리자 비밀번호가 설정되지 않았습니다.</p>
-              <p class="mt-2 text-warn/80">
-                Cloudflare 워커 → Settings → Variables and secrets 에서
-                <code class="rounded bg-ink/[0.07] px-1">ADMIN_PASSWORD</code> 를
-                <b>Secret</b> 타입으로 등록한 뒤 재배포하세요. (16자 이상)
-              </p>
+              {authState === 'no_signing_key' ? (
+                <p class="font-semibold">세션 서명 키(SESSION_SECRET)가 설정되지 않았거나 너무 짧습니다. Cloudflare 설정에서 16자 이상으로 지정해 주세요.</p>
+              ) : (
+                <>
+                  <p class="font-semibold">관리자 비밀번호가 설정되지 않았습니다.</p>
+                  <p class="mt-2 text-warn/80">
+                    Cloudflare 워커 → Settings → Variables and secrets 에서
+                    <code class="rounded bg-ink/[0.07] px-1">ADMIN_PASSWORD</code> 를
+                    <b>Secret</b> 타입으로 등록한 뒤 재배포하세요. (16자 이상)
+                  </p>
+                </>
+              )}
             </div>
           )}
         </div>

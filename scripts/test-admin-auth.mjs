@@ -5,6 +5,7 @@
 //      SESSION_SECRET 없음·15자 → 미설정(adminConfigured false) · 쿠키 발급 거부 · 세션 검증 거부
 //        · ADMIN_PASSWORD 로 서명한 쿠키(예전 폴백)도 거부 · console.error 한 줄(값·길이 없음)
 //      16자·44자 → 발급·검증 정상 · 쿠키 형식과 서명(HMAC-SHA256, base64url)이 예전과 같다 · 위조 거부
+//   ③ adminAuthState: 비밀번호 없음 → no_password · 키 없음·15자 → no_signing_key · 정상 → ok (adminConfigured 와 일치)
 // 네트워크 없이 돈다. 가짜 값만 쓰고, 값·길이는 화면에 찍지 않는다.
 import { build } from 'esbuild';
 import { createHmac } from 'node:crypto';
@@ -101,6 +102,19 @@ for (const [label, ss] of [['16자', S16], ['44자', S44]]) {
   eq(`SESSION_SECRET ${label}: 설정됨 · 쿠키 형식 그대로 · HMAC-SHA256(SESSION_SECRET) · 검증 통과 · ADMIN_PASSWORD 서명·위조·만료 거부`,
     r, { configured: true, format: true, sameAlgo: true, ok: true, pwSigned: false, tampered: false, expired: false });
   eq(`SESSION_SECRET ${label}: 오류 로그 없음`, logs.length, 0);
+}
+
+// 설정 상태(adminAuthState) — 무엇이 빠졌는지만 돌려준다 · adminConfigured() 와 같은 결과
+for (const [label, env, want] of [
+  ['비밀번호 없음', { SESSION_SECRET: S44 }, 'no_password'],
+  ['비밀번호 없음 + 키 없음 → 비밀번호부터', {}, 'no_password'],
+  ['키 없음', { ADMIN_PASSWORD: PW }, 'no_signing_key'],
+  ['키 15자', { ADMIN_PASSWORD: PW, SESSION_SECRET: S15 }, 'no_signing_key'],
+  ['정상(키 44자)', { ADMIN_PASSWORD: PW, SESSION_SECRET: S44 }, 'ok'],
+]) {
+  setEnv(env);
+  const { r } = await captureErrors(() => [M.adminAuthState(), M.adminConfigured()]);
+  eq(`adminAuthState ${label} → ${want} · adminConfigured ${want === 'ok'}`, r, [want, want === 'ok']);
 }
 
 // 비밀번호가 짧으면(16자 미만) 서명 키와 상관없이 미설정 — 예전과 같다

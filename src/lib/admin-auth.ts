@@ -55,11 +55,20 @@ function signingKey(): string | null {
   return key;
 }
 
+/** 관리자 인증 설정 상태 — 무엇이 빠졌는지만 알린다(값·길이는 돌려주지 않는다). */
+export type AdminAuthState = 'ok' | 'no_password' | 'no_signing_key';
+
 // 고객 PII(주문·문의)가 걸린 계정이므로 비밀번호는 16자 이상을 요구한다.
 // (짧은 비밀번호는 유출된 세션 쿠키 없이도 온라인 추측 공격의 표적이 된다)
 // 세션 서명 키(SESSION_SECRET)가 없거나 짧아도 '미설정'으로 본다 → 로그인 발급(api/admin/login)과
-// 세션 검증(isAdmin)이 모두 거부된다.
-export const adminConfigured = () => secret().length >= 16 && signingKey() !== null;
+// 세션 검증(isAdmin)이 모두 거부된다. 비밀번호부터 본다(둘 다 없으면 no_password).
+export function adminAuthState(): AdminAuthState {
+  if (secret().length < 16) return 'no_password';
+  if (signingKey() === null) return 'no_signing_key';
+  return 'ok';
+}
+
+export const adminConfigured = () => adminAuthState() === 'ok';
 
 const b64url = (buf: ArrayBuffer) =>
   btoa(String.fromCharCode(...new Uint8Array(buf)))
