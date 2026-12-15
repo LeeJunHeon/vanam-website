@@ -139,11 +139,13 @@ export function clientIp(request: Request): string {
  *  - 갱신된 hits 가 limit 를 넘으면 차단
  *
  * DB 가 없거나 오류면 통과(ok=true). 가용성 우선.
+ * 단 opts.failClosed(관리자 로그인)면 차단한다 — DB 없음은 운영(PROD)에서만 차단.
  */
 export async function rateLimit(
   db: D1 | null,
   bucket: RateBucket,
   request: Request,
+  opts: { failClosed?: boolean } = {},
 ): Promise<RateResult> {
   const _rule = RATE_RULES[bucket as RateBucket];
   if (!_rule) {
@@ -151,8 +153,14 @@ export async function rateLimit(
     return { ok: true } as RateResult;
   }
   const rule = RATE_RULES[bucket];
-  // DB 없음 → 통과 (레이트리밋 없이도 서비스는 동작해야 함)
-  if (!db) return { ok: true, remaining: rule.limit, retryAfterSec: 0 };
+  // failClosed(관리자 로그인): DB 가 없거나 오류면 막는다 — 장애 중에 무차별 대입 제한이 사라지지 않게.
+  const deny: RateResult = { ok: false, remaining: 0, retryAfterSec: 30 };
+  // DB 없음 → 통과 (레이트리밋 없이도 서비스는 동작해야 함). 단 failClosed 는 운영(PROD)에서만 막는다:
+  // astro dev 에는 D1 이 없다 — dev 관리자 로그인이 늘 막히지 않게. npm run local 은 빌드라 로컬 D1 이 있다.
+  if (!db) {
+    if (opts.failClosed && import.meta.env.PROD) return deny;
+    return { ok: true, remaining: rule.limit, retryAfterSec: 0 };
+  }
 
   const key = rateKey(bucket, request);
   const now = Date.now();
@@ -191,7 +199,8 @@ export async function rateLimit(
       .first<{ hits: number; window_start: number }>();
 
     if (!row) {
-      // RETURNING 이 비는 건 정상 경로에선 없다. 안전하게 통과.
+      // RETURNING 이 비는 건 정상 경로에선 없다. failClosed 면 막고, 아니면 안전하게 통과.
+      if (opts.failClosed) return deny;
       return { ok: true, remaining: rule.limit, retryAfterSec: 0 };
     }
 
@@ -204,8 +213,9 @@ export async function rateLimit(
     }
     return { ok: true, remaining: Math.max(0, rule.limit - hits), retryAfterSec: 0 };
   } catch (e) {
-    // 오류 시 통과(가용성 우선). 단, 로그에는 남긴다.
-    console.error('[rate-limit] 카운트 실패 (통과 처리):', e);
+    // 오류 시 통과(가용성 우선) · failClosed 면 막는다. 어느 쪽이든 로그에는 남긴다.
+    console.error(`[rate-limit] 카운트 실패 (${opts.failClosed ? '차단' : '통과'} 처리):`, e);
+    if (opts.failClosed) return deny;
     return { ok: true, remaining: rule.limit, retryAfterSec: 0 };
   }
 }

@@ -48,7 +48,8 @@ export const POST: APIRoute = async ({ request }) => {
   // 무차별 대입 차단: 확인 전에 원자적으로 한 번 센다 — 틀린 시도가 IP당 15분에 5번을 넘으면 막는다
   // (맞는 비밀번호여도 그 동안은 막힌다 — 대입 방어). 맞으면 아래에서 되돌리므로 결과적으로 틀린 시도만 센다.
   const d = await db();
-  const rl = await rateLimit(d, 'login', request);
+  // failClosed: D1 장애·미연결이면 로그인 자체를 잠시 막는다(장애 중 대입 제한이 사라지지 않게)
+  const rl = await rateLimit(d, 'login', request, { failClosed: true });
   if (!rl.ok) {
     // 막힌 요청은 비밀번호를 확인하지 않았으니 센 것을 되돌린다 — 카운트는 '확인까지 간 틀린 시도'만 남는다
     // (맞는 비밀번호를 동시에 여러 번 눌러 막힌 몫이 남아 15분 동안 막히는 일이 없게). 이미 통과한 틀린 시도 5번은 되돌리지 않으므로 더 열리지 않는다.

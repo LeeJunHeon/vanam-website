@@ -4,7 +4,7 @@
 //   ② 실제 라우트(api/admin/login)와 실제 rate-limit.ts 를 esbuild 로 묶어 돌린다.
 //      가짜: D1(rate_limits 한 표 — UPSERT … RETURNING · UPDATE · DELETE 를 문장 단위로 원자적으로) · admin-auth(checkPassword 호출 수)
 //      확인: 같은 /64 의 다른 주소 6개 → 6번째 막힘 · 틀린 비밀번호 20개 동시 → 확인 5번 이하 · 맞는 비밀번호 10번 → 안 막히고 0
-//            · 틀림 4 + 맞음 1 → 다음 틀림 허용(5) · DB 오류 → 통과 · 되돌리기 오류 → 로그인 성공
+//            · 틀림 4 + 맞음 1 → 다음 틀림 허용(5) · DB 오류 → 로그인 차단(failClosed) · 되돌리기 오류 → 로그인 성공
 // 네트워크·비밀값 없이 돈다. 700ms 지연은 0 으로 줄여 돌린다(지연이 걸렸는지는 센다).
 import { build } from 'esbuild';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -204,14 +204,14 @@ await quiet(async () => {
     eq('폼 제출: 막히면 /admin?login=limited', (await login('wrong', '198.51.100.1', true)).location, '/admin?login=limited');
   }
 
-  // DB 오류 → 통과(지금과 같다) · 되돌리기 오류 → 로그인 성공을 막지 않는다
+  // DB 오류 → 로그인은 막는다(failClosed) · 되돌리기 오류 → 로그인 성공을 막지 않는다
   {
     const st = scene({ fail: true });
     const rs = [];
     for (let i = 0; i < 7; i++) rs.push((await login('wrong')).error);
-    eq('DB 오류: 막지 않음(7번 모두 invalid · 확인 7번)', [rs.every((e) => e === 'invalid'), st.checks], [true, 7]);
+    eq('DB 오류: 막음(7번 모두 rate_limited · 확인 0번)', [rs.every((e) => e === 'rate_limited'), st.checks], [true, 0]);
     const ok = await login('right-pass');
-    eq('DB 오류: 맞는 비밀번호 200', [ok.status, ok.cookie], [200, true]);
+    eq('DB 오류: 맞는 비밀번호도 429 · 쿠키 없음', [ok.status, ok.cookie], [429, false]);
   }
   {
     const st = scene({ failRefund: true });
