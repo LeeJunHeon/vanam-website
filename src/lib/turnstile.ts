@@ -17,6 +17,9 @@
 import { env as cfEnv } from 'cloudflare:workers';
 
 const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+const SITEVERIFY_TIMEOUT_MS = 5000;
+// 토큰이 발급된 사이트(hostname) — 다른 곳에서 받은 토큰을 거른다. 로컬 테스트 키는 hostname 이 example.com 이라 함께 허용.
+const ALLOWED_HOST = /(^|\.)vanam\.co\.kr$|^localhost$|^127\.0\.0\.1$|^example\.com$/;
 
 function readSecret(): string {
   const raw =
@@ -62,10 +65,23 @@ export async function verifyTurnstile(
     const ip = request.headers.get('CF-Connecting-IP');
     if (ip) body.append('remoteip', ip);
 
-    const res = await fetch(SITEVERIFY, { method: 'POST', body });
-    const data = (await res.json()) as { success?: boolean; 'error-codes'?: string[] };
+    // 5초 안에 답이 없으면 끊는다(AbortError → 아래 catch 에서 통과 처리)
+    const res = await fetch(SITEVERIFY, { method: 'POST', body, signal: AbortSignal.timeout(SITEVERIFY_TIMEOUT_MS) });
+    if (!res.ok) {
+      // siteverify 자체 장애(5xx 등) → 가용성 우선으로 통과
+      console.error('[turnstile] siteverify HTTP 오류 (통과 처리):', res.status);
+      return { ok: true, skipped: true };
+    }
+    const data = (await res.json()) as { success?: boolean; hostname?: string; 'error-codes'?: string[] };
 
-    if (data.success === true) return { ok: true };
+    if (data.success === true) {
+      // 다른 사이트에서 발급된 토큰 → 차단
+      if (data.hostname && !ALLOWED_HOST.test(data.hostname)) {
+        console.warn('[turnstile] 다른 사이트의 토큰:', data.hostname);
+        return { ok: false, reason: 'failed' };
+      }
+      return { ok: true };
+    }
 
     // 명시적으로 무효 → 봇으로 판정, 차단
     console.warn('[turnstile] 검증 실패:', data['error-codes'] ?? '(no codes)');
