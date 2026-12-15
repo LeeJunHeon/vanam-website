@@ -419,7 +419,7 @@ const materialsLd = {
             mark.textContent = '+';
             head.append(q, mark);
             const body = document.createElement('p');
-            body.className = 'mt-3 text-sm leading-relaxed text-ink/60';
+            body.className = 'mt-3 text-base leading-relaxed text-ink/60';
             body.textContent = answers.get(a.dataset.faqId ?? '') ?? '';
             item.append(head, body);
             wrap.append(item);

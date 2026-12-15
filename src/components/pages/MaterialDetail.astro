@@ -207,7 +207,7 @@ const ld = materialNodes({
                 const i = s.indexOf(':');
                 const split = i > 0 && i < 44;
                 return (
-                  <li class="text-sm leading-relaxed text-ink/70">
+                  <li data-spec-row class="text-sm leading-relaxed text-ink/70">
                     {split ? (
                       <>
                         <span class="font-semibold text-ink/85">{s.slice(0, i).trim()}</span>
@@ -232,7 +232,7 @@ const ld = materialNodes({
                   const i = s.indexOf(':');
                   const split = i > 0 && i < 44;
                   return (
-                    <li class="text-sm leading-relaxed text-ink/70">
+                    <li data-spec-row class="text-sm leading-relaxed text-ink/70">
                       {split ? (
                         <>
                           <span class="font-semibold text-ink/85">{s.slice(0, i).trim()}</span>

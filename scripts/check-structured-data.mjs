@@ -446,8 +446,8 @@ for (const file of files) {
     need('BreadcrumbList'); const sv = need('Service');
     for (const b of ofType('BreadcrumbList')) if (arr(b.itemListElement).length !== 3) fail(page, 'Breadcrumb 단계', arr(b.itemListElement).length, '3');
     crumbVis();
-    // 화면 스펙 행 = MaterialDetail.astro 의 사양 목록 <li> (글자 크기 text-sm — 예전 text-[13px])
-    const rows = (html.match(/<li class="text-sm leading-relaxed text-ink\/70"/g) || []).length;
+    // 화면 스펙 행 = MaterialDetail.astro 의 사양 목록 <li data-spec-row> — 클래스(디자인)와 무관하게 속성으로 센다
+    const rows = (html.match(/<li\b[^>]*\sdata-spec-row[\s>=]/g) || []).length;
     const ds = ofType('Dataset');
     if (rows > 0) { bump('material+dataset'); if (ds.length !== 1) fail(page, '필수 노드 Dataset', ds.length, `스펙 행 ${rows}개 → 1개`); }
     else if (ds.length) fail(page, 'Dataset', ds.length, '스펙 행이 없는데 Dataset 있음');

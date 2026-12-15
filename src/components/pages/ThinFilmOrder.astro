@@ -37,7 +37,7 @@ const crumbLd = breadcrumbNode([
       {/* 폼 머리 안내 표(최소 주문 수량 · 납기 · 배송 — 제품 상세의 사양 표와 같은 모양). 납기·배송 줄은 예전 제품 분류 페이지(ProductDetail)에 있던 안내를 옮긴 것이다 —
           FAQ F06·F08 이 "상품 페이지에 … 안내되어 있다"고 쓰는 근거라 빼면 안 된다(src/data/faq.json). */}
       <Fragment slot="notes">
-        <dl id="quote-notes" class="mt-8 divide-y divide-ink/10 border-y border-ink/10 text-sm">
+        <dl id="quote-notes" class="v-reveal mt-8 divide-y divide-ink/10 border-y border-ink/10 text-sm">
           <div class="grid grid-cols-3 gap-4 py-4">
             <dt class="text-ink/50">{q.moqLabel}</dt>
             <dd id="quote-moq" class="col-span-2 font-bold text-ink/90">{q.moqValue}</dd>

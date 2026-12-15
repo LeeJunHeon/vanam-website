@@ -49,15 +49,20 @@ const countryOpts = COUNTRIES.map((cn) => ({ value: cn.code, label: isKo ? cn.ko
 const DEP_PROCESSES = PROCESSES.filter((p) => p.unit === 'nm').map((p) => p.name);
 // Turnstile 사이트 키 — 빌드가 정한다(src/lib/turnstile-key.js · astro.config.mjs define).
 declare const __VANAM_TURNSTILE_SITEKEY__: string;
+// 스크롤 등장(.v-reveal) — 폼이 페이지의 본문인 박막 주문서(pageTitle)에서만 단다.
+//   제품 상세(ProductDetail)는 페이지 전체에 등장 효과가 없으므로 거기 붙는 폼에도 달지 않는다.
+//   단위는 다른 페이지처럼 '블록': 머리말 · 폼 섹션(fieldset)마다 · 제출 영역. 지연은 주지 않는다.
+//   ⚠️ 보였다 숨었다 하는 요소(#q-ship 등)·스크립트가 만드는 요소(공정 행)에는 직접 달지 않는다 — 부모 블록을 따라 보인다.
+const reveal = pageTitle ? 'v-reveal' : undefined;
 ---
 
 <section id="quote" class={pageTitle ? 'scroll-mt-24 mt-6' : 'mt-20 scroll-mt-24 border-t border-ink/10 pt-16'}>
   <div class="max-w-3xl">
     {/* 머리말(아이브로·제목·소개)만 스크롤 등장 — 폼에는 달지 않는다(입력 중 움직임 방지) */}
-    <div class={pageTitle ? 'v-reveal' : undefined}>
+    <div class={reveal}>
       <p class="text-sm font-medium uppercase tracking-widest text-accent">{simple ? q.titleOrder : q.title}</p>
       {pageTitle
-        ? <h1 class="mt-4 text-3xl font-bold leading-tight text-ink md:text-4xl">{heading}</h1>
+        ? <h1 class="mt-4 text-4xl font-bold leading-tight text-ink md:text-5xl">{heading}</h1>
         : <h2 class="mt-4 v-h2 leading-tight">{heading}</h2>}
       <p class="mt-4 text-base leading-relaxed text-ink/60">{simple ? q.introOrder : q.intro}</p>
     </div>
@@ -107,7 +112,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
       </div>
 
       <!-- ① 연락처 -->
-      <fieldset>
+      <fieldset class={reveal}>
         <legend class={legendClass}>{c.sectionContact}</legend>
         <div class="mt-6 grid gap-6 md:grid-cols-2">
           <div>
@@ -131,7 +136,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
 
       <!-- ② 기판 정보 (필수) — 공정 제품 전용. 단일 상품(웨이퍼 등)은 수량만 받는다. -->
       {!simple ? (
-      <fieldset>
+      <fieldset class={reveal}>
         <legend class={legendClass}>{q.sectionSubstrate}</legend>
         <div class="mt-6 space-y-6">
           <div class="grid gap-6 md:grid-cols-2">
@@ -208,7 +213,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
         </div>
       </fieldset>
       ) : (
-      <fieldset>
+      <fieldset class={reveal}>
         <legend class={legendClass}>{q.sectionQuantity}</legend>
         <div class="mt-6">
           <label for="q-sample-count" class={labelClass}>{q.quantity} <span class="text-danger">*</span></label>
@@ -219,7 +224,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
       )}
 
       {simple && (
-      <fieldset>
+      <fieldset class={reveal}>
         <!-- ②-b 배송 주소 — 고정가 상품 주문용. 국제 주소 대응(국가 선택 + 자유 서식 입력) -->
         <legend class={legendClass}>{q.sectionShipping}</legend>
         <div class="mt-6 space-y-6">
@@ -382,7 +387,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
       </script>
 
       {/* ③ 공정 시퀀스 빌더 (엑셀 대체) — 필수 */}
-      <fieldset>
+      <fieldset class={reveal}>
         <legend class={legendClass}>{q.sectionProcess} <span class="text-danger">*</span></legend>
         <p class="mt-4 text-sm leading-relaxed text-ink/50">{q.processIntro}</p>
 
@@ -393,7 +398,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
           class="mt-4 inline-flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/5 px-5 py-2.5 text-sm font-medium text-accent transition hover:bg-accent/10">
           {q.processAdd}
         </button>
-        <p class="mt-3 text-xs leading-relaxed text-ink/50">{q.processSampleNote}</p>
+        <p class="mt-3 text-sm leading-relaxed text-ink/50">{q.processSampleNote}</p>
 
         <!-- 총 진행 횟수 — 위 시퀀스 전체를 몇 번 진행할지. 숨는 일이 없는 칸이지만 required 는 걸지 않는다:
              문구를 이 칸 전용으로 내려고 판정은 collectIssues 한 곳에서만 한다(firstFieldIssue 에서는 뺀다). -->
@@ -404,7 +409,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
               aria-required="true" aria-describedby="q-total-runs-help" class="v-input-sm w-28" />
             <span class="shrink-0 text-sm text-ink/50">{q.totalRunsUnit}</span>
           </div>
-          <p id="q-total-runs-help" class="mt-2 text-xs leading-relaxed text-ink/50">{q.totalRunsHelp}</p>
+          <p id="q-total-runs-help" class="mt-2 text-sm leading-relaxed text-ink/50">{q.totalRunsHelp}</p>
         </div>
 
         <!-- 직렬화된 시퀀스가 담기는 hidden 필드 (제출용) -->
@@ -412,7 +417,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
       </fieldset>
 
       {/* ④ 분석 (선택) */}
-      <fieldset>
+      <fieldset class={reveal}>
         <legend class={legendClass}>{q.sectionMeasure}</legend>
         <p class="mt-4 text-sm leading-relaxed text-ink/50">{q.measureIntro}</p>
         <div class="mt-6 flex flex-wrap gap-4">
@@ -433,7 +438,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
       )}
 
       <!-- ④ 기타 요청 -->
-      <fieldset>
+      <fieldset class={reveal}>
         <legend class={legendClass}>{q.sectionEtc}</legend>
         <div class="mt-6 space-y-6">
           {!simple && (
@@ -450,7 +455,7 @@ declare const __VANAM_TURNSTILE_SITEKEY__: string;
       </fieldset>
 
       <!-- 개인정보 동의 + Turnstile + 제출 -->
-      <div class="space-y-6 border-t border-ink/10 pt-8">
+      <div class:list={["space-y-6 border-t border-ink/10 pt-8", reveal]}>
         <label class="flex cursor-pointer items-start gap-3 text-sm text-ink/70">
           <input type="checkbox" name="privacy" required value="agreed"
             class="mt-0.5 size-4 shrink-0 rounded border-ink/20 bg-ink/[0.03] accent-brand" />
