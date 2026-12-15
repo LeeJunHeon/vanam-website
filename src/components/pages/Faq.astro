@@ -29,7 +29,7 @@ const listLd = itemListNode(all.map((x) => ({ name: x.q, url: x.href })));
 <BaseLayout title={ui.indexTitle} description={ui.indexDescription}>
   <section class="v-wrap py-16">
     <p class="text-sm font-medium uppercase tracking-widest text-accent">{c.faqEyebrow}</p>
-    <h1 class="mt-4 text-4xl font-bold text-ink">{c.faqHeading}</h1>
+    <h1 class="mt-4 text-4xl font-bold text-ink md:text-5xl">{c.faqHeading}</h1>
 
     <div id="faq-index" data-src={searchSrc} class="mt-10">
       <label for="faq-q" class="block text-sm font-medium text-ink/80">{ui.searchLabel}</label>
@@ -38,7 +38,7 @@ const listLd = itemListNode(all.map((x) => ({ name: x.q, url: x.href })));
 
       {groups.map((g) => (
         <div data-faq-group>
-          <h2 class="mt-12 text-lg font-bold text-ink">{g.label}</h2>
+          <h2 class="mt-12 text-lg font-semibold text-ink">{g.label}</h2>
           <ul class="mt-4 divide-y divide-ink/10 border-t border-ink/10">
             {g.items.map((x) => (
               <li data-faq-id={x.id} class="py-5">

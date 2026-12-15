@@ -11,11 +11,13 @@ const items = faqRelatedFor(page, loc);
 ---
 {items.length > 0 && (
   <section data-faq-related class="v-wrap pb-28">
-    <h2 class="text-lg font-bold text-ink">{FAQ_UI[loc].related}</h2>
-    <ul class="mt-4 space-y-2 text-sm">
-      {items.map((x) => (
-        <li><a href={x.href} class="text-accent underline underline-offset-4 transition hover:text-accent/80">{x.q}</a></li>
-      ))}
-    </ul>
+    <div class="v-reveal">
+      <h2 class="text-lg font-bold text-ink">{FAQ_UI[loc].related}</h2>
+      <ul class="mt-4 space-y-2 text-sm">
+        {items.map((x) => (
+          <li><a href={x.href} class="text-accent underline underline-offset-4 transition hover:text-accent/80">{x.q}</a></li>
+        ))}
+      </ul>
+    </div>
   </section>
 )}
