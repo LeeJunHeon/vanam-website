@@ -5,6 +5,7 @@
 //      가짜: D1(rate_limits 한 표 — UPSERT … RETURNING · UPDATE · DELETE 를 문장 단위로 원자적으로) · admin-auth(checkPassword 호출 수)
 //      확인: 같은 /64 의 다른 주소 6개 → 6번째 막힘 · 틀린 비밀번호 20개 동시 → 확인 5번 이하 · 맞는 비밀번호 10번 → 안 막히고 0
 //            · 틀림 4 + 맞음 1 → 다음 틀림 허용(5) · DB 오류 → 로그인 차단(failClosed) · 되돌리기 오류 → 로그인 성공
+//   ③ orderDone(주문 완료 페이지) — 20회 허용 · 21번째 막힘 · DB 없음/오류 통과 · 페이지 두 곳 연결(429 · no-store)
 // 네트워크·비밀값 없이 돈다. 700ms 지연은 0 으로 줄여 돌린다(지연이 걸렸는지는 센다).
 import { build } from 'esbuild';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -236,8 +237,35 @@ await quiet(async () => {
     await M.rateRefund(null, 'login', req());
     eq('되돌리기: DB 없음 → 조용히', true, true);
   }
+
+  // 주문 완료 페이지(orderDone) — IP당 1분 20회 · 21번째 막힘 · 다른 IP 따로 · DB 없음/오류는 통과(failClosed 아님)
+  {
+    const st = scene();
+    const req = (ip) => new Request('https://vanam.co.kr/order/done?id=ORD-20260101-ABCD', { headers: { 'CF-Connecting-IP': ip } });
+    const rs = [];
+    for (let i = 0; i < 21; i++) rs.push(await M.rateLimit(st.db, 'orderDone', req('203.0.113.50')));
+    eq('orderDone: 20번 허용 · 21번째 막힘(Retry-After 1~60초)',
+      [rs.slice(0, 20).every((r) => r.ok), rs[20].ok, rs[20].retryAfterSec >= 1 && rs[20].retryAfterSec <= 60], [true, false, true]);
+    eq('orderDone: 다른 IP 는 따로', (await M.rateLimit(st.db, 'orderDone', req('203.0.113.51'))).ok, true);
+    eq('orderDone: 로그인 버킷과 섞이지 않음', [hitsOf(st, '203.0.113.50'), st.db.t.get('orderDone:203.0.113.50').hits], [0, 21]);
+    eq('orderDone: DB 없음 → 통과', (await M.rateLimit(null, 'orderDone', req('203.0.113.52'))).ok, true);
+    const bad = scene({ fail: true });
+    eq('orderDone: DB 오류 → 통과(failClosed 아님)', (await M.rateLimit(bad.db, 'orderDone', req('203.0.113.53'))).ok, true);
+  }
 });
 globalThis.setTimeout = realSetTimeout;
+
+// 주문 완료 페이지 두 곳이 orderDone 을 검사하고, 429 · no-store 를 거는지(정적 확인)
+{
+  const { readFileSync } = await import('node:fs');
+  for (const f of ['src/pages/order/done.astro', 'src/pages/ko/order/done.astro']) {
+    const src = readFileSync(f, 'utf8');
+    eq(`${f}: rateLimit(…'orderDone'…) · 기본 동작(failClosed 없음) · 429 · no-store · 막히면 OrderDone 안 그림`,
+      [/rateLimit\(await db\(\), 'orderDone', Astro\.request\)/.test(src), !/failClosed/.test(src.replace(/\/\/.*$/gm, '')),
+        /Astro\.response\.status = 429/.test(src), /headers\.set\('Cache-Control', 'no-store'\)/.test(src), /rl\.ok \? <OrderDone \/> :/.test(src)],
+      [true, true, true, true, true]);
+  }
+}
 
 if (failed) {
   console.error(`\n요청 횟수 제한 테스트 실패 — ${failed}/${total}건.`);

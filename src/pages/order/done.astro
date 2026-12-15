@@ -1,5 +1,27 @@
 ---
 export const prerender = false;
+// 주문 완료 페이지 — 주문번호(?id=)로 주문 정보를 보여주므로 IP당 1분 20회로 제한한다(rate-limit.ts orderDone).
+//   넘으면 주문을 조회하지 않고 429 + 짧은 안내만 보인다. DB 장애 시에는 통과(기본 동작 — failClosed 아님).
+//   주문 정보가 담긴 응답이라 정상·429 모두 캐시하지 않는다(no-store).
 import OrderDone from '../../components/pages/OrderDone.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { db } from '../../lib/db';
+import { rateLimit } from '../../lib/rate-limit';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+const rl = await rateLimit(await db(), 'orderDone', Astro.request);
+if (!rl.ok) {
+  Astro.response.status = 429;
+  Astro.response.headers.set('Retry-After', String(Math.max(1, rl.retryAfterSec)));
+}
+const t = { meta: 'Please try again shortly | VanaM', heading: 'Too many requests', body: 'Please try again in a moment.', home: 'Home', homeHref: '/' };
 ---
-<OrderDone />
+{rl.ok ? <OrderDone /> : (
+  <BaseLayout title={t.meta} description={t.body}>
+    <section class="v-wrap py-32 text-center">
+      <h1 class="text-2xl font-bold text-ink">{t.heading}</h1>
+      <p class="mt-4 text-base leading-relaxed text-ink/60">{t.body}</p>
+      <a href={t.homeHref} class="mt-6 inline-block text-sm text-accent hover:underline">{t.home} →</a>
+    </section>
+  </BaseLayout>
+)}
