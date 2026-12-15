@@ -36,25 +36,30 @@ function secret(): string {
   return readEnv('ADMIN_PASSWORD');
 }
 
-/** 세션 쿠키 서명 키 — 비밀번호와 반드시 분리한다.
- *  SESSION_SECRET 이 없으면 ADMIN_PASSWORD 로 폴백하되, 취약하므로 경고를 남긴다.
- *  (미설정 시 관리자가 잠기는 것보다 폴백+경고가 운영상 안전) */
-function signingKey(): string {
-  const dedicated = readEnv('SESSION_SECRET');
-  if (dedicated.length >= 16) return dedicated;
-  const pw = secret();
-  if (pw) {
-    console.warn(
-      '[admin-auth] SESSION_SECRET 미설정 — ADMIN_PASSWORD 로 폴백합니다. ' +
-        '쿠키 유출 시 오프라인 대입에 취약하므로, openssl rand -base64 32 로 생성해 등록하세요.',
-    );
-  }
-  return pw;
+/** 세션 서명 키의 최소 길이. 운영 값은 openssl rand -base64 32 (44자). */
+export const MIN_SESSION_SECRET = 16;
+
+/**
+ * 세션 쿠키 서명 키 결정(순수 함수) — SESSION_SECRET 만 쓴다.
+ * 없거나 16자 미만이면 null. ADMIN_PASSWORD 등 다른 값으로 대신 서명하지 않는다
+ * (예전 폴백은 쿠키 유출 시 비밀번호를 오프라인 대입으로 복구할 수 있는 경로였다 — 파일 머리 설명).
+ */
+export function pickSigningKey(sessionSecret: string): string | null {
+  return typeof sessionSecret === 'string' && sessionSecret.length >= MIN_SESSION_SECRET ? sessionSecret : null;
 }
 
-// 고객 PII(주문·문의)가 걸린 계정이므로 16자 이상을 요구한다.
+/** 런타임 서명 키 — 없으면 null 과 함께 한 줄만 남긴다(값·길이는 남기지 않는다). */
+function signingKey(): string | null {
+  const key = pickSigningKey(readEnv('SESSION_SECRET'));
+  if (!key) console.error('[admin-auth] SESSION_SECRET 미설정 또는 너무 짧음');
+  return key;
+}
+
+// 고객 PII(주문·문의)가 걸린 계정이므로 비밀번호는 16자 이상을 요구한다.
 // (짧은 비밀번호는 유출된 세션 쿠키 없이도 온라인 추측 공격의 표적이 된다)
-export const adminConfigured = () => secret().length >= 16;
+// 세션 서명 키(SESSION_SECRET)가 없거나 짧아도 '미설정'으로 본다 → 로그인 발급(api/admin/login)과
+// 세션 검증(isAdmin)이 모두 거부된다.
+export const adminConfigured = () => secret().length >= 16 && signingKey() !== null;
 
 const b64url = (buf: ArrayBuffer) =>
   btoa(String.fromCharCode(...new Uint8Array(buf)))
@@ -63,9 +68,12 @@ const b64url = (buf: ArrayBuffer) =>
     .replace(/=+$/, '');
 
 async function sign(payload: string): Promise<string> {
+  const secretKey = signingKey();
+  // 서명 키가 없으면 서명하지 않는다(다른 값으로 대신하지 않는다). 보통은 adminConfigured() 에서 먼저 걸러진다.
+  if (!secretKey) throw new Error('[admin-auth] 세션 서명 키 없음');
   const key = await crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(signingKey()), // ← 비밀번호가 아니라 전용 서명 키
+    new TextEncoder().encode(secretKey), // ← 비밀번호가 아니라 전용 서명 키(SESSION_SECRET)
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign'],
