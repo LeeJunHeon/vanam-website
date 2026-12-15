@@ -96,6 +96,27 @@ export function hideHint(): void {
   anchorEl = null;
 }
 
+// 스크롤 등장(.v-reveal, BaseLayout) 블록 안의 칸은 등장하는 0.7초 동안 28px 위로 움직인다.
+// 말풍선은 스크롤할 때만 위치를 다시 잡으므로, 스크롤이 끝난 뒤에도 블록이 움직이는 중이면 몇 px 어긋난다.
+// → 그 블록의 전환이 끝날 때(transitionend) 한 번, 그리고 등장 시간 뒤(예비) 한 번 위치를 다시 잡는다.
+//   이미 다 나타난 블록(is-visible · transform 없음)이면 아무것도 하지 않는다.
+const REVEAL_MS = 700;
+function placeAgainAfterReveal(target: HTMLElement): void {
+  const block = target.closest<HTMLElement>('.v-reveal');
+  if (!block) return;
+  if (block.classList.contains('is-visible') && getComputedStyle(block).transform === 'none') return;
+  const again = () => { if (hintEl && anchorEl === target) place(); };
+  const onEnd = (e: TransitionEvent) => {
+    if (e.target !== block) return;
+    block.removeEventListener('transitionend', onEnd);
+    again();
+  };
+  block.addEventListener('transitionend', onEnd);
+  window.setTimeout(again, REVEAL_MS + 100);
+  // 등장이 늦게 시작돼 끝내 전환이 없더라도(예: 움직임 줄이기) 리스너를 남겨 두지 않는다
+  window.setTimeout(() => block.removeEventListener('transitionend', onEnd), 3000);
+}
+
 /** 대상으로 스크롤한 뒤 그 옆에 말풍선을 띄운다. 항상 1개만 존재하며 레이아웃에 영향이 없다. */
 export function showHint(target: HTMLElement | null, message: string, focusEl?: HTMLElement | null): void {
   if (!target || !message) return;
@@ -119,6 +140,7 @@ export function showHint(target: HTMLElement | null, message: string, focusEl?: 
     if (hintEl) { hintEl.style.opacity = '1'; hintEl.style.transform = 'translateY(0)'; }
     if (caretEl) caretEl.style.opacity = '1';
   }, 220);
+  placeAgainAfterReveal(target);
   window.clearTimeout(hideTimer);
   hideTimer = window.setTimeout(hideHint, 5000);
   const dismiss = () => hideHint();
