@@ -7,12 +7,11 @@ import company from '../data/company.json';
 // 구글챗은 이 통로로만 보낸다 — Cloudflare main 빌드가 아니면 코드에서 차단된다.
 import { sendChat } from './chat-send';
 
-// env 이중 접근: cloudflare:workers 의 env + (있다면) 어댑터가 주는 locals.runtime.env
+// env 접근: cloudflare:workers 의 env + (있다면) 호출부가 넘긴 값. import.meta.env 는 쓰지 않는다(빌드 때 번들에 박힌다).
 const E = (k: string, extra?: Record<string, unknown>): string => {
   const raw =
     (cfEnv as Record<string, unknown> | undefined)?.[k] ??
     extra?.[k] ??
-    (import.meta.env as Record<string, unknown>)[k] ??
     '';
   return typeof raw === 'string' ? raw.trim().replace(/^["']|["']$/g, '') : '';
 };

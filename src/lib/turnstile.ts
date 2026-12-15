@@ -21,7 +21,6 @@ const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 function readSecret(): string {
   const raw =
     (cfEnv as Record<string, unknown> | undefined)?.TURNSTILE_SECRET ??
-    import.meta.env.TURNSTILE_SECRET ??
     '';
   return typeof raw === 'string' ? raw.trim().replace(/^["']|["']$/g, '') : '';
 }

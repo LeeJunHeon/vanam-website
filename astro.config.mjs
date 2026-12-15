@@ -34,7 +34,7 @@ console.log(TURNSTILE_SITEKEY === TURNSTILE_SITEKEY_TEST ? 'Turnstile: 로컬 �
 const isBuild = process.argv.includes('build');
 
 // dev 서버는 순수 Node로 돌기 때문에 workerd 내장 모듈인 'cloudflare:workers'가 없다.
-// 배포(workerd)에서는 진짜 모듈이 쓰이고, dev에서는 이 빈 shim이 쓰인다.
+// 배포(workerd)에서는 진짜 모듈이 쓰이고, dev에서는 이 shim이 쓰인다(.env 의 비밀값 7개만 넘긴다. 빌드에는 들어가지 않는다).
 // (Astro 6부터 Astro.locals.runtime.env 가 제거되어, 환경변수는 이 모듈에서 읽어야 한다)
 const cloudflareWorkersDevShim = {
   name: 'vanam:cloudflare-workers-dev-shim',
@@ -42,7 +42,10 @@ const cloudflareWorkersDevShim = {
     if (id === 'cloudflare:workers') return '\0vanam-cf-workers-shim';
   },
   load(id) {
-    if (id === '\0vanam-cf-workers-shim') return 'export const env = {};';
+    if (id === '\0vanam-cf-workers-shim') {
+      const keys = ['ADMIN_PASSWORD', 'SESSION_SECRET', 'TURNSTILE_SECRET', 'PAYPAL_CLIENT_ID', 'PAYPAL_SECRET', 'PAYPAL_ENV', 'PAYPAL_WEBHOOK_ID'];
+      return `const e = import.meta.env; export const env = { ${keys.map((k) => `${k}: e.${k}`).join(', ')} };`;
+    }
   },
 };
 

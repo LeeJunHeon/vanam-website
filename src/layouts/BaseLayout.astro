@@ -451,10 +451,10 @@ const childHref = (path) => localePath(currentLocale, path);
                 <div class="group relative">
                   <a href={localizedHref(item.href)} class="inline-flex items-center gap-1 py-2 transition hover:text-ink">
                     {navLabel(item)}
-                    <svg class="h-3 w-3 transition group-hover:rotate-180" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    <svg class="h-3 w-3 transition group-hover:rotate-180 group-has-focus-visible:rotate-180" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
                   </a>
-                  <!-- 드롭다운: 호버 시 표시. 상단 padding(pt-2)으로 마우스 이동 간격 확보 -->
-                  <div class="invisible absolute left-0 top-full z-50 pt-2 opacity-0 transition-all duration-150 group-hover:visible group-hover:opacity-100">
+                  <!-- 드롭다운: 호버 또는 키보드 포커스(Tab) 시 표시. 상단 padding(pt-2)으로 마우스 이동 간격 확보 -->
+                  <div class="invisible absolute left-0 top-full z-50 pt-2 opacity-0 transition-all duration-150 group-hover:visible group-hover:opacity-100 group-has-focus-visible:visible group-has-focus-visible:opacity-100">
                     <div class="min-w-[13rem] rounded-xl border border-ink/10 bg-canvas p-2 shadow-lg shadow-ink/5">
                       {item.children.map((c) => (
                         <a href={childHref(c.href)} class="block rounded-lg px-3 py-2 text-sm text-ink/70 transition hover:bg-ink/[0.05] hover:text-ink">{childLabel(c)}</a>

@@ -22,10 +22,11 @@ import { env as cfEnv } from 'cloudflare:workers';
 const COOKIE = 'vanam_admin';
 const TTL_MS = 12 * 60 * 60 * 1000; // 12시간
 
+// cloudflare:workers 의 env(런타임 비밀값)에서만 읽는다. import.meta.env 는 빌드 때 값이 번들에 박힌다.
+// dev 서버는 astro.config.mjs 의 dev shim 이 값을 넘긴다.
 function readEnv(name: string): string {
   const raw =
     (cfEnv as Record<string, unknown> | undefined)?.[name] ??
-    (import.meta.env as Record<string, unknown>)[name] ??
     '';
   return typeof raw === 'string' ? raw.trim().replace(/^["']|["']$/g, '') : '';
 }
