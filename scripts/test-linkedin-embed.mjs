@@ -5,7 +5,7 @@
 //   + 실제 블로그 JSON 의 linkedinUrl 이 모두 임베드 주소로 바뀌고, embedHeight 가 범위 안인지.
 // 네트워크 없이 돈다.
 import { readFileSync, readdirSync } from 'node:fs';
-import { toLinkedInEmbed, linkedInUrnOf, EMBED_DEFAULT_HEIGHT } from '../src/lib/linkedin-embed.js';
+import { toLinkedInEmbed, linkedInUrnOf, EMBED_DEFAULT_HEIGHT, EMBED_DEFAULT_HEIGHT_MOBILE, EMBED_REPOST_HEIGHT, EMBED_REPOST_HEIGHT_MOBILE, EMBED_MAX_WIDTH, EMBED_BREAKPOINT } from '../src/lib/linkedin-embed.js';
 
 let total = 0, failed = 0;
 function eq(label, got, want) {
@@ -43,7 +43,17 @@ for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
     const src = toLinkedInEmbed(d.linkedinUrl);
     eq(`${f}: 임베드 주소`, typeof src === 'string' && src.startsWith(E) && src.endsWith('?collapsed=1'), true);
   }
-  if (d.embedHeight !== undefined) eq(`${f}: embedHeight 범위`, Number.isInteger(d.embedHeight) && d.embedHeight >= 300 && d.embedHeight <= 2000, true);
+  if (d.embedHeight !== undefined) eq(`${f}: embedHeight 범위 · 기본값보다 큼`, Number.isInteger(d.embedHeight) && d.embedHeight > EMBED_DEFAULT_HEIGHT && d.embedHeight <= 2000, true);
+  if (d.embedHeightMobile !== undefined) eq(`${f}: embedHeightMobile 범위 · 기본값보다 큼`, Number.isInteger(d.embedHeightMobile) && d.embedHeightMobile > EMBED_DEFAULT_HEIGHT_MOBILE && d.embedHeightMobile <= 2400, true);
+}
+
+// 높이 상수(2026-12-16 실측 근거 — lib/linkedin-embed.js 주석)
+eq('기본 높이 데스크톱 680 · 모바일 715 · 리포스트 995/729', [EMBED_DEFAULT_HEIGHT, EMBED_DEFAULT_HEIGHT_MOBILE, EMBED_REPOST_HEIGHT, EMBED_REPOST_HEIGHT_MOBILE], [680, 715, 995, 729]);
+eq('기준 폭 = 최대 폭 552 + 본문 좌우 여백 48', EMBED_BREAKPOINT, EMBED_MAX_WIDTH + 48);
+{
+  // BlogPost.astro 의 미디어 쿼리 폭이 상수와 같아야 한다(Tailwind 클래스는 문자열 그대로 써야 해서 상수를 못 넣는다)
+  const src = readFileSync('src/components/pages/BlogPost.astro', 'utf8');
+  eq('BlogPost: min-[기준 폭]: 높이 전환', src.includes(`min-[${EMBED_BREAKPOINT}px]:h-(--embed-h-lg)`) && src.includes('h-(--embed-h)'), true);
 }
 
 if (failed) {
