@@ -42,3 +42,7 @@ test-excel-cases.mjs
 
 # Python 캐시 (scripts/extract-faq-docx.py 실행 시 생길 수 있다)
 __pycache__/
+
+# 화면 비교 검사(npm run visual) — 실패 시 비교 이미지·리포트 (기준 스크린샷 __screenshots__/ 는 커밋한다)
+/tests/visual/test-results/
+/tests/visual/report/

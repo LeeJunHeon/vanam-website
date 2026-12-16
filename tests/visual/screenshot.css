@@ -1,0 +1,12 @@
+/* 화면 비교 검사 전용 — 촬영 순간에만 주입된다(사이트에는 들어가지 않는다). */
+*, *::before, *::after {
+  transition: none !important;
+  animation: none !important;
+  caret-color: transparent !important;
+}
+html { scroll-behavior: auto !important; }
+/* 스크롤 등장 요소는 처음부터 보이는 상태로 */
+.v-reveal, .reveal-on .v-reveal {
+  opacity: 1 !important;
+  transform: none !important;
+}
