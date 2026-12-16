@@ -1,5 +1,6 @@
 import { defineCollection, z } from 'astro:content';
 import { glob } from 'astro/loaders';
+import { blogSchema } from './lib/blog-schema.js';
 
 // Keystatic 등 편집기가 선택 필드를 비워 ''/null 로 저장해도 빌드가 깨지지 않도록
 // optional 필드를 관대하게 처리하는 헬퍼 (''/null → undefined)
@@ -41,26 +42,10 @@ const news = defineCollection({
 });
 
 // 2-1. BLOG ────────────────────────────
-// 링크드인 글 등을 수동으로 등록(자동 수집은 링크드인 정책상 불가).
-// url = 링크드인 원문 링크, excerpt = 요약. 콘텐츠는 추후 채움 → 지금은 비어 있어도 됨.
+// 스키마 정의는 src/lib/blog-schema.js 한 곳 — 자동 게시(api/linkedin/ingest)와 테스트가 같은 스키마로 검증한다.
 const blog = defineCollection({
   loader: glob({ pattern: '*.json', base: './src/content/blog' }),
-  schema: z.object({
-    title: z.string(),                 // 글 제목 (EN)
-    title_ko: opt(z.string()),   // 글 제목 (KO)
-    url: opt(z.string().url()),  // 링크드인 등 원문 링크 (있으면 클릭 시 이동)
-    linkedinUrl: opt(z.string()),// (구) 링크드인 임베드 URL — 카드형 개편 후 링크 폴백으로만 사용
-    category: z.enum(['linkedin', 'agent']).default('linkedin'),  // 글 출처 — 목록 필터 칩
-    body: opt(z.string()),        // 본문(마크다운) — 있으면 상세 페이지(/blog/…) 생성 + 카드가 내부로 연결(SEO 색인)
-    body_ko: opt(z.string()),     // 본문 한글판 — 비우면 영문 본문 폴백
-    images: opt(z.array(z.string())),  // 본문 아래 사진 갤러리 (Keystatic 업로드 경로 배열)
-    excerpt: opt(z.string()),    // 요약 (EN)
-    excerpt_ko: opt(z.string()), // 요약 (KO)
-    date: opt(z.coerce.date()),
-    thumbnail: opt(z.string()),  // 썸네일 이미지 (추후)
-    published: z.boolean().default(true),  // false면 목록에서 제외 (초안·예시용)
-    order: z.number().default(0),
-  }),
+  schema: blogSchema,
 });
 
 // 3. HISTORY ───────────────────────────

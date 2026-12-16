@@ -1,0 +1,53 @@
+// scripts/test-linkedin-embed.mjs — LinkedIn 임베드 주소 변환(src/lib/linkedin-embed.js) 테스트
+//
+//   URN 종류(activity · share · ugcPost)를 그대로 유지하고 ?collapsed=1 을 붙이는지,
+//   번호가 없는 주소(pulse 아티클)·빈 값은 임베드를 만들지 않는지 확인한다.
+//   + 실제 블로그 JSON 의 linkedinUrl 이 모두 임베드 주소로 바뀌고, embedHeight 가 범위 안인지.
+// 네트워크 없이 돈다.
+import { readFileSync, readdirSync } from 'node:fs';
+import { toLinkedInEmbed, linkedInUrnOf, EMBED_DEFAULT_HEIGHT } from '../src/lib/linkedin-embed.js';
+
+let total = 0, failed = 0;
+function eq(label, got, want) {
+  total++;
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    failed++;
+    console.error(`  ✗ ${label}\n      기대: ${JSON.stringify(want)}\n      실제: ${JSON.stringify(got)}`);
+  }
+}
+const E = 'https://www.linkedin.com/embed/feed/update/';
+
+eq('activity', toLinkedInEmbed('https://www.linkedin.com/feed/update/urn:li:activity:7247072576613560320/'),
+  `${E}urn:li:activity:7247072576613560320?collapsed=1`);
+eq('share — activity 로 바꾸지 않는다', toLinkedInEmbed('https://www.linkedin.com/feed/update/urn:li:share:7401234567890123456/'),
+  `${E}urn:li:share:7401234567890123456?collapsed=1`);
+eq('ugcPost', toLinkedInEmbed('https://www.linkedin.com/feed/update/urn:li:ugcPost:7301234567890123456'),
+  `${E}urn:li:ugcPost:7301234567890123456?collapsed=1`);
+eq('인코딩된 URN(%3A)', toLinkedInEmbed('https://www.linkedin.com/feed/update/urn%3Ali%3Ashare%3A7401234567890123456'),
+  `${E}urn:li:share:7401234567890123456?collapsed=1`);
+eq('옛 posts 주소(-activity-번호-)', toLinkedInEmbed('https://www.linkedin.com/posts/vanaminc_ces2025-activity-7282585861639061504-AbCd'),
+  `${E}urn:li:activity:7282585861639061504?collapsed=1`);
+eq('pulse 아티클 → 임베드 없음', toLinkedInEmbed('https://www.linkedin.com/pulse/from-optics-quantum-thin-films-invisible-enabler-vanaminc-smtbc'), undefined);
+eq('빈 값 → 임베드 없음', [toLinkedInEmbed(''), toLinkedInEmbed(undefined), toLinkedInEmbed(null), toLinkedInEmbed(42)], [undefined, undefined, undefined, undefined]);
+eq('잘못된 % 표기도 던지지 않는다', toLinkedInEmbed('https://x/%E0%A4%A urn:li:activity:1'), `${E}urn:li:activity:1?collapsed=1`);
+eq('linkedInUrnOf', linkedInUrnOf('urn:li:ugcPost:12'), { kind: 'ugcPost', id: '12' });
+eq('기본 높이 680', EMBED_DEFAULT_HEIGHT, 680);
+
+// 실제 콘텐츠: linkedinUrl 이 있는 글은 모두 임베드 주소가 나와야 하고, embedHeight 는 300~2000 정수
+const dir = 'src/content/blog';
+let withUrl = 0;
+for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+  const d = JSON.parse(readFileSync(`${dir}/${f}`, 'utf8'));
+  if (d.linkedinUrl) {
+    withUrl++;
+    const src = toLinkedInEmbed(d.linkedinUrl);
+    eq(`${f}: 임베드 주소`, typeof src === 'string' && src.startsWith(E) && src.endsWith('?collapsed=1'), true);
+  }
+  if (d.embedHeight !== undefined) eq(`${f}: embedHeight 범위`, Number.isInteger(d.embedHeight) && d.embedHeight >= 300 && d.embedHeight <= 2000, true);
+}
+
+if (failed) {
+  console.error(`\nLinkedIn 임베드 테스트 실패 — ${failed}/${total}건.`);
+  process.exit(1);
+}
+console.log(`✓ LinkedIn 임베드 주소 — ${total}건 통과 (URN 종류 유지 · collapsed=1 · pulse/빈 값 제외 · 실제 글 ${withUrl}편)`);

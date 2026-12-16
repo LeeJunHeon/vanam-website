@@ -428,6 +428,11 @@ export default config({
         ),
         url: fields.url({ label: '원문 링크 (LinkedIn 등)', description: '있으면 글 클릭 시 새 창으로 이동합니다. 비우면 링크 없이 표시만 됩니다' }),
         linkedinUrl: fields.text({ label: 'LinkedIn 게시물 URL (임베드)', description: 'LinkedIn 게시물 주소를 붙여넣으면 글 내용이 블로그에 그대로 표시됩니다. (공개 게시물만 · 아티클/뉴스레터는 안 됨)' }),
+        embedHeight: fields.integer({
+          label: '임베드 높이(px, 비우면 680)',
+          description: 'LinkedIn 임베드가 잘려 안에서 스크롤이 생길 때만 넣으세요. 300~2000. 리포스트(퍼간 글)는 보통 1160.',
+          validation: { min: 300, max: 2000 },
+        }),
         excerpt: fields.text({ label: '요약 (영문)', multiline: true, description: '목록에 표시되는 짧은 소개' }),
         excerpt_ko: fields.text({ label: '요약 (한글)', multiline: true }),
         date: fields.date({ label: '작성일' }),
