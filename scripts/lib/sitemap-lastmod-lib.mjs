@@ -188,3 +188,26 @@ export function summarize(sm) {
   return files;
 }
 export const reportFile = (dist) => path.join(dist, '..', 'sitemap-lastmod.report.json');
+
+/**
+ * 로컬 검사의 "지문이 기록과 다른 URL · 기록에 없는 URL" 을 둘로 나눈다(check-sitemap-lastmod — 로컬 전용 판정).
+ *   deployed: 이전 배포의 공개 기록에 그 URL 이 **같은 지문**으로 있다 = 이미 운영에 배포된 글자다.
+ *             자동 게시(api/linkedin/ingest)가 GitHub 에 바로 커밋한 글처럼, 사람이 stamp 할 틈 없이 배포된 경우.
+ *             Cloudflare 빌드가 그 날짜를 정해 공개 기록에 남겼으므로 로컬 기록이 비어 있어도 날짜 규칙은 지켜진다.
+ *             단 사이트맵 lastmod 가 공개 기록 날짜와 다르면 dateMismatch 로 따로 돌려준다(적용 단계가 이월하지 않았다).
+ *   local:    공개 기록에 없거나 지문이 다르다 = 로컬에서 글자를 바꾸고 stamp 를 잊은 것 → 지금처럼 실패.
+ * 공개 기록을 못 받았으면(live.ok 가 아님) 전부 local — 예전과 똑같은 동작.
+ * @param {{ path: string, hash: string|null, lastmod?: string|null, status: string }[]} rows changed·new 행
+ * @param {{ ok: boolean, record?: Record<string, { hash: string, date?: string }> } | null} live fetchPublicRecord 결과
+ */
+export function splitByLive(rows, live) {
+  const deployed = []; const local = []; const dateMismatch = [];
+  for (const r of rows) {
+    const lv = live?.ok && live.record && Object.hasOwn(live.record, r.path) ? live.record[r.path] : null;
+    if (lv && r.hash && lv.hash === r.hash) {
+      deployed.push(r);
+      if (r.lastmod !== lv.date) dateMismatch.push({ path: r.path, lastmod: r.lastmod ?? null, live: lv.date ?? null });
+    } else local.push(r);
+  }
+  return { deployed, local, dateMismatch };
+}

@@ -10,6 +10,8 @@
 //             그 URL 에 같은 지문이 있으면 그 날짜를 이어받는다. (Keystatic 수정 때 Cloudflare 가 찍은 날짜가 배포마다 밀리지 않게 한다)
 //          c. 공개 기록에도 같은 지문이 없다(= 이번에 새로 바뀜), 또는 공개 기록을 못 받았거나 형식이 잘못됐다 →
 //               로컬: 오늘(KST) 날짜로 쓰고 경고. (verify 의 check-sitemap-lastmod 가 실패시킨다)
+//                 (b 단계로 날짜를 이어받은 URL — 이미 배포된 글자 — 은 기록에 없어도 check-sitemap-lastmod 가 통과시킨다.
+//                  자동 게시 커밋(api/linkedin/ingest) 뒤에 사람이 stamp 하지 않아도 로컬 verify 가 깨지지 않게. 12-16)
 //               Cloudflare 빌드(WORKERS_CI=1): HEAD 커밋 날짜(KST)로 쓰고 경고. git 을 못 쓰면 빌드 날짜(KST).
 //                 빌드는 실패시키지 않는다 — Keystatic 에서 직접 고친 커밋이 이 경우다.
 //        sitemap-index.xml 의 <lastmod> 는 그 자식 sitemap 에서 가장 최근 날짜다.

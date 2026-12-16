@@ -13,13 +13,18 @@
 // 로컬에서만 실패 (Cloudflare 빌드 WORKERS_CI=1 에서는 경고):
 //   · 지문이 기록과 다른 URL · 기록에 없는 URL · 사이트맵에서 사라졌는데 기록에 남은 URL
 //     → npm run sitemap:stamp 후 다시 빌드
+//   · 예외(12-16): 지문이 기록과 다르거나 기록에 없어도, 이전 배포의 공개 기록(https://vanam.co.kr/sitemap-lastmod.json)에
+//     그 URL 이 같은 지문으로 있으면 통과한다 — 이미 배포된 글자다(자동 게시 api/linkedin/ingest 가 커밋한 글, Keystatic 수정).
+//     그 날짜는 Cloudflare 빌드가 정해 공개 기록에 남겼고, 적용 단계(b)가 이월한다. lastmod 가 그 날짜와 다르면 실패.
+//     공개 기록을 못 받으면 예외 없이 예전과 똑같이 실패한다. 사람이 로컬에서 글자를 바꾸고 stamp 를 잊은 경우는
+//     공개 기록의 지문과 다르므로 지금처럼 실패한다. (판정: scripts/lib/sitemap-lastmod-lib.mjs 의 splitByLive)
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   config, parseArgs, kstDate, isCloudflareBuild, isValidDate, loadRecord,
-  evaluate, summarize, xmlError, reportFile, fileEntries,
+  evaluate, summarize, xmlError, reportFile, fileEntries, splitByLive,
 } from './lib/sitemap-lastmod-lib.mjs';
-import { publicRecordFile, publicRecordError } from './sitemap-lastmod.mjs';
+import { publicRecordFile, publicRecordError, fetchPublicRecord, liveRecordSource } from './sitemap-lastmod.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const today = kstDate();
@@ -79,8 +84,22 @@ else {
 // 5) 기록과의 일치
 const drift = rows.filter((r) => r.status === 'same' && r.lastmod !== r.rec.date);
 if (drift.length) fail(`지문은 기록과 같은데 lastmod 가 기록 날짜와 다른 URL ${drift.length}개(적용 단계가 안 돌았다 — 다시 빌드): ${some(drift.map((r) => `${r.path} ${r.lastmod}≠${r.rec.date}`))}`);
-const changed = rows.filter((r) => r.status === 'changed');
-const added = rows.filter((r) => r.status === 'new');
+let changed = rows.filter((r) => r.status === 'changed');
+let added = rows.filter((r) => r.status === 'new');
+// 이미 배포된 글자(공개 기록에 같은 지문)는 로컬 기록이 없어도 통과 — 로컬 빌드에서만 공개 기록을 받는다(Cloudflare 빌드는 원래 경고만)
+let liveNote = '';
+if (!cf && (changed.length || added.length)) {
+  const live = await fetchPublicRecord(liveRecordSource(), today);
+  const { deployed, local, dateMismatch } = splitByLive([...changed, ...added], live);
+  if (dateMismatch.length) fail(`이전 배포의 공개 기록과 지문은 같은데 lastmod 가 그 날짜와 다른 URL ${dateMismatch.length}개(적용 단계가 날짜를 이월하지 않았다 — 다시 빌드): ${some(dateMismatch.map((m) => `${m.path} ${m.lastmod}≠${m.live}`))}`);
+  const keep = new Set(local);
+  changed = changed.filter((r) => keep.has(r)); added = added.filter((r) => keep.has(r));
+  liveNote = live.ok
+    ? ` · 기록에 없지만 이미 배포된 URL ${deployed.length}개(공개 기록 지문 일치)`
+    : '';
+  if (!live.ok) warnings.push(`이전 배포의 공개 기록을 쓸 수 없어 배포 여부를 확인하지 못했다(${live.src} — ${live.error}) — 기록과 다른 URL 은 모두 실패로 본다`);
+  else if (deployed.length) warnings.push(`기록 파일에는 없지만 이미 배포된 URL ${deployed.length}개(공개 기록과 지문·날짜 일치 — 통과): ${some(deployed.map((r) => r.path))} — 저장소에 고정하려면 npm run sitemap:stamp`);
+}
 const localOnly = [];
 if (changed.length) localOnly.push(`본문 지문이 기록과 다른 URL ${changed.length}개: ${some(changed.map((r) => r.path))}`);
 if (added.length) localOnly.push(`기록에 없는 URL ${added.length}개: ${some(added.map((r) => r.path))}`);
@@ -129,4 +148,4 @@ if (errors.length) {
   process.exit(1);
 }
 const dates = rows.map((r) => r.lastmod).filter(Boolean).sort();
-console.log(`check-sitemap-lastmod OK — URL ${urls}개 · hreflang ${hreflang}개 · lastmod ${dates.length}개 (${dates[0]} ~ ${dates[dates.length - 1]}) · 기록 일치 ${rows.filter((r) => r.status === 'same').length} · 공개 기록 일치(head 지문 · 파일 ${config.publicRecord.files.length}개 포함)${cf ? ' · Cloudflare 빌드' : ''}`);
+console.log(`check-sitemap-lastmod OK — URL ${urls}개 · hreflang ${hreflang}개 · lastmod ${dates.length}개 (${dates[0]} ~ ${dates[dates.length - 1]}) · 기록 일치 ${rows.filter((r) => r.status === 'same').length} · 공개 기록 일치(head 지문 · 파일 ${config.publicRecord.files.length}개 포함)${liveNote}${cf ? ' · Cloudflare 빌드' : ''}`);
