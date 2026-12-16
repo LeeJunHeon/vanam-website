@@ -1,0 +1,537 @@
+// scripts/test-linkedin-ingest.mjs — LinkedIn 글 자동 게시(src/lib/linkedin-ingest.js · src/pages/api/linkedin/ingest.ts) 테스트
+//
+//   ① 순수 함수: 정규화 · little text · 번호→시각·KST 날짜 · 기준 시각 · 중복(±3초) · slug · 제목 · 요약 · 60자 보강 ·
+//      숫자 검사(월 이름 예외) · 원문 언어 · 금지 문자열 · 상수 시간 비교 · 스키마 · LinkedIn 대조 · AI 응답 읽기
+//   ② 실제 수신 API 를 esbuild 로 묶어 돌린다 — 가짜: D1(linkedin_posts 한 표) · Workers AI · fetch(LinkedIn 임베드·GitHub) · 구글챗.
+//      인증(503 미설정·32자 미만 / 401 / 405) · 형식(400·413) · 시험 모드(커밋·D1·알림 없음) · 한국어 원문 · 기존 글·±3초·기준 시각 ·
+//      3건 제한 · GitHub 한 커밋(충돌 1회 재시도) · LinkedIn 대조 3종 · 번역 숫자 불일치 · AI 한도 초과 · 리포스트 · 금지 문자열 ·
+//      3회 실패 → failed · 동시 요청 표시
+// 네트워크·비밀값 없이 돈다.
+import { build } from 'esbuild';
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as L from '../src/lib/linkedin-ingest.js';
+import { blogSchema } from '../src/lib/blog-schema.js';
+import { contentGuardViolations, WEBHOOK_HOST, CHAT_ON } from '../src/lib/source-guard.js';
+import { blogMetaDescription } from '../src/lib/blog-meta.js';
+
+let total = 0, failed = 0;
+function eq(label, got, want) {
+  total++;
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    failed++;
+    console.error(`  ✗ ${label}\n      기대: ${JSON.stringify(want)}\n      실제: ${JSON.stringify(got)}`);
+  }
+}
+const ok = (label, cond, detail) => eq(label + (detail && !cond ? ` — ${detail}` : ''), !!cond, true);
+
+// ══ ① 순수 함수 ══════════════════════════════════════════════════════════════
+// 정규화 — Posts API 키 · Make 표시 이름 · 모르는 키 무시
+{
+  const api = L.normalizePost({ id: 'urn:li:share:1', author: L.ORG_URN, commentary: 'Hi', visibility: 'PUBLIC', lifecycleState: 'PUBLISHED', publishedAt: 1765800000000, extra: 1 });
+  eq('정규화: Posts API 키', api, { urn: 'urn:li:share:1', author: L.ORG_URN, commentary: 'Hi', visibility: 'PUBLIC', lifecycleState: 'PUBLISHED', publishedAt: 1765800000000, isReshare: false });
+  const make = L.normalizePost({ 'Post ID': 'urn:li:ugcPost:2', 'Author ID': L.ORG_URN, 'Post Text': 'Yo', Visibility: 'public', 'Lifecycle State': 'Published', 'Published at': '2026-12-15T00:00:00Z', 'Reshare Context': { parent: 'urn:li:share:9' } });
+  eq('정규화: Make 표시 이름(대소문자 무시)', [make.urn, make.author, make.commentary, make.visibility, make.lifecycleState, make.publishedAt, make.isReshare], ['urn:li:ugcPost:2', L.ORG_URN, 'Yo', 'PUBLIC', 'PUBLISHED', Date.parse('2026-12-15T00:00:00Z'), true]);
+  eq('정규화: 객체 아님 → null', [L.normalizePost(null), L.normalizePost('x'), L.normalizePost([1])], [null, null, null]);
+  eq('정규화: 빈 reshareContext 는 리포스트 아님', L.normalizePost({ id: 'x', reshareContext: {} }).isReshare, false);
+  eq('본문 모양: {"posts":[…]} · 최상위 배열 · 그 밖 null', [L.extractPosts({ posts: [1] }), L.extractPosts([2]), L.extractPosts({ data: [] }), L.extractPosts('x')], [[1], [2], null, null]);
+}
+// 처리 대상
+{
+  const base = { urn: 'urn:li:share:123', author: L.ORG_URN, commentary: '', visibility: 'PUBLIC', lifecycleState: 'PUBLISHED', publishedAt: null, isReshare: false };
+  eq('대상: 정상', L.eligibility(base), { ok: true, kind: 'share', id: '123' });
+  eq('대상: 사유들', [
+    L.eligibility(null).reason, L.eligibility({ ...base, urn: '' }).reason, L.eligibility({ ...base, urn: 'urn:li:comment:1' }).reason,
+    L.eligibility({ ...base, urn: 'urn:li:share:12a' }).reason, L.eligibility({ ...base, author: 'urn:li:person:1' }).reason,
+    L.eligibility({ ...base, author: '' }).reason, L.eligibility({ ...base, visibility: 'CONNECTIONS' }).reason,
+    L.eligibility({ ...base, lifecycleState: 'DRAFT' }).reason, L.eligibility({ ...base, lifecycleState: '' }).reason,
+  ], ['not_object', 'missing_id', 'bad_id', 'bad_id', 'other_author', 'missing_author', 'not_public', 'not_published', 'missing_lifecycle_state']);
+  eq('대상: ugcPost·activity 도 받는다', [L.eligibility({ ...base, urn: 'urn:li:ugcPost:5' }).ok, L.eligibility({ ...base, urn: 'urn:li:activity:5' }).ok], [true, true]);
+}
+// 번호 → 시각 · KST 날짜 · 기준 시각
+{
+  const last = L.urnTimeMs('7460128869891608576'); // 기존 마지막 글 selectusa-summit-2026-thank-you
+  eq('번호→시각(기존 마지막 글)', [last, new Date(last).toISOString()], [1778633325074, '2026-05-13T00:48:45.074Z']);
+  eq('기준 시각 = 2026-05-13T09:48:46+09:00', L.CUTOFF_MS, Date.parse('2026-05-13T09:48:46+09:00'));
+  eq('기준 시각: 마지막 글은 제외 · 기준 시각부터 포함', [L.isAfterCutoff(last), L.isAfterCutoff(L.CUTOFF_MS), L.isAfterCutoff(L.CUTOFF_MS - 1), L.isAfterCutoff(NaN)], [false, true, false, false]);
+  eq('KST 날짜: UTC 15:00 은 다음 날', [L.kstDateOf(Date.parse('2026-12-15T14:59:59Z')), L.kstDateOf(Date.parse('2026-12-15T15:00:00Z'))], ['2026-12-15', '2026-12-16']);
+  eq('번호가 아니면 NaN', Number.isNaN(L.urnTimeMs('abc')), true);
+}
+// 중복 ±3초
+{
+  const known = [{ id: '100', ts: 1_000_000 }];
+  eq('중복: 같은 번호', !!L.isDuplicate({ id: '100', ts: 9 }, known), true);
+  eq('중복: ±3초 안(3000ms) · 밖(3001ms)', [!!L.isDuplicate({ id: '1', ts: 1_003_000 }, known), !!L.isDuplicate({ id: '1', ts: 996_999 }, known), !!L.isDuplicate({ id: '1', ts: 1_003_001 }, known)], [true, false, false]);
+  const rows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).map((f) => ({ slug: f.slice(0, -5), ...JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8')) }));
+  const idx = L.indexFromRows(rows);
+  eq('기존 목록: linkedin 번호가 있는 글 52편', new Set(idx.filter((k) => k.id).map((k) => k.slug)).size, 52);
+  eq('기존 목록: share 로 온 같은 글(시각 1초 차)도 중복', !!L.isDuplicate({ id: '7460128869891608577', ts: 1778633326000 }, idx), true);
+}
+// little text
+eq('little text: 멘션·해시태그·이스케이프·줄바꿈', L.littleTextToPlain('Thanks @[SelectUSA](urn:li:organization:123) and @[A\\(B\\)](urn:li:person:x)!\r\n\r\n\r\n\r\nSee you {hashtag|\\#|CES2026} \\#booth 60643 \\(Hall B\\) \\*wow\\*  \n#VanaM'),
+  'Thanks SelectUSA and A(B)!\n\nSee you #CES2026 #booth 60643 (Hall B) *wow*\n#VanaM');
+eq('little text: 이모지 유지 · 빈 값', [L.littleTextToPlain('🚀 Go\n📍 Booth'), L.littleTextToPlain(undefined), L.littleTextToPlain('  ')], ['🚀 Go\n📍 Booth', '', '']);
+// 원문 언어
+eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암이 CES 2026에 참가합니다 #CES2026 #VanaM'), L.detectLang(''), L.detectLang('Hello 안녕 world wide web everyone')], ['en', 'ko', 'en', 'en']);
+// 요약 — 기존 글 규칙
+{
+  eq('요약: 첫 줄', L.excerptOf('\n**Day 1!**\nmore\n\nnext'), 'Day 1!');
+  const long = 'a'.repeat(158) + ' bcd efg';
+  eq('요약: 160자 넘으면 160자 + …(끝 공백 정리)', L.excerptOf(long), 'a'.repeat(158) + ' b…');
+  const thank = JSON.parse(readFileSync('src/content/blog/selectusa-summit-2026-thank-you.json', 'utf8'));
+  eq('요약: 기존 글과 같은 결과(EN·KO)', [L.excerptOf(thank.body), L.excerptOf(thank.body_ko)], [thank.excerpt, thank.excerpt_ko]);
+}
+// 검색 설명 60자 보강
+{
+  const r1 = L.ensureMetaDescription({ title: 'T', excerpt: 'Short.', body: 'Short.\n\n' + 'This body is long enough to be used as the meta description on its own. '.repeat(2), isKo: false, date: '2026-12-16' });
+  eq('60자: 본문이 길면 그대로', [r1.ok, r1.excerpt, r1.steps], [true, 'Short.', []]);
+  const r2 = L.ensureMetaDescription({ title: 'Thank You, Everyone at CES', excerpt: 'Thanks!', body: 'Thanks!', isKo: false, date: '2026-12-16' });
+  eq('60자: 제목 → 날짜(영문 형식)', [r2.ok, r2.steps, r2.excerpt], [true, ['title', 'date'], 'Thank You, Everyone at CES — Thanks! (LinkedIn, December 16, 2026)']);
+  const r3 = L.ensureMetaDescription({ title: '감사합니다', excerpt: '감사!', body: '감사!', isKo: true, date: '2026-12-16' });
+  eq('60자: 한국어 날짜 형식 · 그래도 짧으면 고정 문장', [r3.ok, r3.steps, r3.excerpt], [true, ['title', 'date', 'sentence'], '감사합니다 — 감사! (LinkedIn, 2026년 12월 16일) VanaM Inc.의 LinkedIn 소식입니다.']);
+  ok('60자: 결과는 BlogPost 와 같은 계산으로 60자 이상', blogMetaDescription({ title: '감사합니다', excerpt: r3.excerpt, bodyMd: '감사!', isKo: true }).length >= 60);
+  const rr = L.ensureMetaDescription({ title: 'Shared on LinkedIn — December 16, 2026', excerpt: L.excerptOf(L.REPOST_BODY.en), body: L.REPOST_BODY.en, isKo: false, date: '2026-12-16' });
+  const rk = L.ensureMetaDescription({ title: 'LinkedIn 공유 — 2026년 12월 16일', excerpt: L.excerptOf(L.REPOST_BODY.ko), body: L.REPOST_BODY.ko, isKo: true, date: '2026-12-16' });
+  eq('60자: 리포스트 표준 문장은 보강 없이 통과(EN·KO)', [rr.ok, rr.steps, rk.ok, rk.steps], [true, [], true, []]);
+}
+// 숫자 검사
+{
+  const m = L.numbersMatch;
+  eq('숫자: 같음', m('Booth 60643, Jan 7–10, 2026', '60643번 부스, 1월 7–10일, 2026').ok, true);
+  eq('숫자: September → 9월 허용', m('See you on September 3 at booth 12', '9월 3일 12번 부스에서 뵙겠습니다').ok, true);
+  eq('숫자: 9월 → September 허용(한국어 원문)', m('9월 3일 12번 부스에서 뵙겠습니다', 'See you on September 3 at booth 12').ok, true);
+  eq('숫자: 천 단위 쉼표·앞자리 0', m('1,000 visitors on 09:30', '1000명 09:30').ok, true);
+  eq('숫자: 빠짐·더함', [m('Booth 60643 and 2026', 'booth 2026'), m('booth', '부스 7')].map((x) => [x.ok, x.missing, x.extra]), [[false, ['60643'], []], [false, [], ['7']]]);
+  eq('숫자: 월 이름 없이 9 가 생기면 불일치', m('See you soon', '9월에 뵙겠습니다').ok, false);
+}
+// 제목 · slug
+{
+  eq('제목 정리', [L.cleanTitle('  "Day 1 at CES 2026."  '), L.cleanTitle('Hello\nWorld #CES'), L.cleanTitle(5)], ['Day 1 at CES 2026.', 'Hello World', '']);
+  eq('제목: 꺾쇠·제어 문자 제거(JSON-LD script 탈출 방지)', [L.cleanTitle('</script><script>alert(1)</script>'), L.cleanTitle('A\u2028B<!--C')], ['/scriptscriptalert(1)/script', 'AB!--C']);
+  const taken = new Set(['thank you, selectusa', 'thank you, selectusa — december 2026']);
+  eq('제목 중복(대소문자 무시) → 구분어 → (2)', [L.uniqueTitle('New Title', taken, 'December 2026'), L.uniqueTitle('THANK YOU, SELECTUSA', taken, 'December 2026'), L.uniqueTitle('Thank You, SelectUSA', new Set(['thank you, selectusa']), 'December 2026')],
+    ['New Title', 'THANK YOU, SELECTUSA — December 2026 (2)', 'Thank You, SelectUSA — December 2026']);
+  eq('slug: 기본', [L.slugBase('Thank You, SelectUSA!'), L.slugBase('Day 1 at CES 2026: Booth #60643 Is Open Today'), L.slugBase('IFA'), L.slugBase('반암 소식'), L.slugBase("We're at Électronica & MRS")],
+    ['thank-you-selectusa', 'day-1-at-ces-2026-booth', 'ifa-vanam-linkedin', 'vanam-linkedin-update', 'were-at-electronica-and-mrs']);
+  eq('slug: 겹치면 -2, -3', [L.uniqueSlug('a-b-c', new Set()), L.uniqueSlug('a-b-c', new Set(['a-b-c'])), L.uniqueSlug('a-b-c', new Set(['a-b-c', 'a-b-c-2']))], ['a-b-c', 'a-b-c-2', 'a-b-c-3']);
+  eq('slug 형식(3~6단어 + 번호)', ['thank-you-selectusa', 'a-b-c-d-e-f', 'a-b-c-d-e-f-2', 'a-b', 'A-b-c', 'a--b-c'].map((s) => L.SLUG_RE.test(s)), [true, true, true, false, false, false]);
+}
+// 금지 문자열(check-chat-guard·check-mail-guard 와 같은 기준)
+{
+  eq('금지: 평범한 글', contentGuardViolations('Visit booth 60643 at CES 2026 #VanaM https://vanam.co.kr'), []);
+  eq('금지: 웹훅 주소·표식·비밀값 모양', [
+    contentGuardViolations(`see https://${WEBHOOK_HOST}/v1/spaces/x`),
+    contentGuardViolations(`mode ${CHAT_ON} ${CHAT_ON.replace('ON', 'OFF')}`),
+    contentGuardViolations(['GOCSPX', 'abcdefghijkl'].join('-')),
+    contentGuardViolations(['GOOGLE', 'CHAT', 'WEBHOOK'].join('_')),
+  ], [['chat-webhook-host'], ['chat-mode-marker'], ['secret-shape'], ['chat-webhook-name']]);
+}
+// 상수 시간 비교 · 키 길이
+{
+  const k = 'a'.repeat(64);
+  eq('키 비교', [L.timingSafeEqualStr(k, k), L.timingSafeEqualStr(k, k.slice(1)), L.timingSafeEqualStr(k, 'b' + k.slice(1)), L.timingSafeEqualStr('', ''), L.timingSafeEqualStr(k, undefined), L.timingSafeEqualStr('한글키', '한글키')], [true, false, false, true, false, true]);
+  eq('키 최소 길이 32 · 정리', [L.MIN_INGEST_KEY_LEN, L.cleanSecret(' "abc"\n'), L.cleanSecret(5)], [32, 'abc', '']);
+}
+// 스키마(블로그 zod — content.config.ts 와 같은 모듈)
+{
+  const ts = Date.parse('2026-12-15T16:00:00Z');
+  const obj = L.buildPostObject({ urn: 'urn:li:share:1', ts, isReshare: true, title: 'T', title_ko: '티', body: 'b', body_ko: '비', excerpt: 'e', excerpt_ko: '이' });
+  eq('JSON 키 순서(기존 글과 같음) + 리포스트 embedHeight', Object.keys(obj), ['title', 'title_ko', 'url', 'category', 'body', 'body_ko', 'excerpt', 'excerpt_ko', 'date', 'published', 'order', 'linkedinUrl', 'embedHeight']);
+  eq('JSON 값', [obj.url, obj.linkedinUrl, obj.date, obj.category, obj.published, obj.order, obj.embedHeight], ['https://www.linkedin.com/feed/update/urn:li:share:1/', 'https://www.linkedin.com/feed/update/urn:li:share:1/', '2026-12-16', 'linkedin', true, 0, 1160]);
+  eq('스키마 통과', blogSchema.safeParse(obj).success, true);
+  eq('스키마 거부(embedHeight 범위 · 제목 없음 · url 형식)', [blogSchema.safeParse({ ...obj, embedHeight: 2001 }).success, blogSchema.safeParse({ ...obj, title: undefined }).success, blogSchema.safeParse({ ...obj, url: 'nope' }).success], [false, false, false]);
+  eq('직렬화: 2칸 들여쓰기 · 끝 줄바꿈 없음(기존 파일과 같음)', [L.serializePost({ a: 1 }), readFileSync('src/content/blog/ces-2025-day-1.json', 'utf8').endsWith('}')], ['{\n  "a": 1\n}', true]);
+  eq('기존 53편 모두 스키마 통과', readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).every((f) => blogSchema.safeParse(JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8'))).success), true);
+  eq('언어별 배치', [L.placeByLanguage({ srcLang: 'ko', source: '원문', translation: 'tr', titleEn: 'E', titleKo: 'K' }), L.placeByLanguage({ srcLang: 'en', source: 'src', translation: '번역', titleEn: 'E', titleKo: 'K' })],
+    [{ body: 'tr', body_ko: '원문', title: 'E', title_ko: 'K' }, { body: 'src', body_ko: '번역', title: 'E', title_ko: 'K' }]);
+}
+// LinkedIn 대조
+{
+  const body = 'We are at #CES2026!\nVisit booth 60643 — see you there.';
+  const page = (inner, title = 'VanaM Inc. on LinkedIn') => `<html><head><title>${title}</title><script>var x="VanaM Inc."</script></head><body>${inner}</body></html>`;
+  const good = page('<a>VanaM Inc.</a><p>We are at <a href="#">hashtag<span>#</span>CES2026</a>!<br>Visit booth 60643 &mdash; see you there.</p>');
+  const c = (res, b = body) => L.classifyEmbedCheck(res, b);
+  eq('대조: 확인됨(태그·엔티티·hashtag 글자·줄바꿈 무시)', c({ status: 200, finalUrl: 'https://www.linkedin.com/embed/feed/update/urn:li:share:1', html: good }), { result: 'verified', reason: 'ok' });
+  eq('대조: 불일치 3종', [c({ status: 404 }).reason, c({ status: 200, html: page('<a>Other Co.</a><p>We are at</p>', 'Other Co. on LinkedIn') }).reason, c({ status: 200, html: page('<a>VanaM Inc.</a><p>Totally different text here</p>') }).reason], ['http_404', 'not_vanam', 'body_differs']);
+  eq('대조: 불일치는 mismatch', c({ status: 410 }).result, 'mismatch');
+  eq('대조: 차단됨 — 999 · 로그인 이동 · 로그인 화면 · 시간 초과 · 429',
+    [c({ status: 999 }), c({ status: 200, finalUrl: 'https://www.linkedin.com/authwall?trk=x', html: '' }), c({ status: 200, html: page('<form>Sign in</form>', 'LinkedIn Login, Sign in | LinkedIn') }), c({ error: 'timeout' }), c({ status: 429 })].map((x) => `${x.result}:${x.reason}`),
+    ['blocked:http_999', 'blocked:login_redirect', 'blocked:login_page', 'blocked:timeout', 'blocked:http_429']);
+  eq('대조: 빈 본문(리포스트)은 작성자만', c({ status: 200, html: good }, '').result, 'verified');
+  // script 안의 "VanaM Inc." 만 있는 남의 글은 반암 글로 보지 않는다
+  eq('대조: script 안의 이름은 무시', c({ status: 200, html: page('<p>Someone else</p>', 'Someone on LinkedIn') }).reason, 'not_vanam');
+}
+// AI 응답 읽기
+{
+  eq('AI 글자: Responses · chat · response', [
+    L.extractAiText({ output: [{ type: 'reasoning', content: [{ text: 'thinking' }] }, { type: 'message', content: [{ type: 'output_text', text: '{"a":1}' }] }] }),
+    L.extractAiText({ choices: [{ message: { content: 'x' } }] }), L.extractAiText({ response: 'y' }), L.extractAiText({ response: { a: 1 } }), L.extractAiText(null),
+  ], ['{"a":1}', 'x', 'y', '{"a":1}', '']);
+  eq('AI JSON: 코드펜스·앞뒤 설명·깨짐', [
+    L.parseAiJson('```json\n{"title_en":"A","translation":"b"}\n```'), L.parseAiJson('Sure! Here it is: {"x": "y {z}"} hope that helps'),
+    L.parseAiJson('{"x": '), L.parseAiJson('[1,2]'), L.parseAiJson(''),
+  ], [{ title_en: 'A', translation: 'b' }, { x: 'y {z}' }, null, null, null]);
+  eq('AI 한도 초과 판정(무료 일일 한도만)', [L.isAiQuotaError(new Error('4006: you have used up your daily free allocation of 10,000 neurons')), L.isAiQuotaError(new Error('InferenceUpstreamError')), L.isAiQuotaError(new Error('max tokens exceeded')), L.isAiQuotaError(new Error('input quota of context exceeded')), L.isAiQuotaError(null)], [true, false, false, false, false]);
+  eq('AI 오류 코드만 꺼냄(문구 전체는 안 남김)', [L.aiErrorCode(new Error('5007: No such model @cf/x secret-ish text')), L.aiErrorCode(Object.assign(new Error('boom'), { name: 'InferenceUpstreamError' })), L.aiErrorCode('x')], ['5007', 'InferenceUpstreamError', 'Error']);
+  const req = L.buildAiRequest({ source: '원문', srcLang: 'ko', examples: [{ title: 'Day 1 at CES 2025', title_ko: 'CES 2025 첫째 날' }] });
+  ok('AI 요청: 방향·예시·JSON 지시', req.instructions.includes('Korean → English') && req.instructions.includes('CES 2025 첫째 날') && req.instructions.includes('"translation"') && req.input === '원문' && req.reasoning.effort === 'low');
+  eq('모델 상수', L.AI_MODEL, '@cf/openai/gpt-oss-120b');
+}
+
+// ══ ② 수신 API 묶어서 돌리기 ═══════════════════════════════════════════════════
+const blogRows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).sort().map((f) => {
+  const d = JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8'));
+  return { slug: f.slice(0, -5), title: d.title ?? '', title_ko: d.title_ko ?? '', url: d.url ?? '', linkedinUrl: d.linkedinUrl ?? '' };
+});
+const STUBS = [
+  [/^cloudflare:workers$/, `export const env = new Proxy({}, { get: (_, k) => globalThis.__li.env[k] });`],
+  [/^virtual:vanam-blog-index$/, `export default ${JSON.stringify(blogRows)};`],
+  [/\/lib\/db$/, `export async function db() { return globalThis.__li.db; }`],
+  [/\/lib\/rate-limit$/, `export async function rateLimit(db, bucket) { globalThis.__li.buckets.push(bucket); return globalThis.__li.rl; }
+    export async function rateRefund(db, bucket) { globalThis.__li.refunds.push(bucket); }
+    export function tooMany(s) { return new Response(JSON.stringify({ ok: false, error: 'rate_limited' }), { status: 429 }); }`],
+  [/\/lib\/chat-send$/, `export async function sendChat(text, opts) { globalThis.__li.chats.push({ text, ...opts }); return globalThis.__li.chatResult; }`],
+];
+const dir = mkdtempSync(join(tmpdir(), 'li-ingest-'));
+let API;
+try {
+  const out = join(dir, 'm.mjs');
+  await build({
+    stdin: { contents: `export { POST, ALL } from ${JSON.stringify(resolve('src/pages/api/linkedin/ingest.ts'))};`, resolveDir: process.cwd(), loader: 'ts' },
+    bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'silent',
+    plugins: [{
+      name: 'stubs',
+      setup(b) {
+        b.onResolve({ filter: /.*/ }, (a) => {
+          const hit = STUBS.findIndex(([re]) => re.test(a.path));
+          return hit >= 0 ? { path: String(hit), namespace: 'stub' } : undefined;
+        });
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({ contents: STUBS[Number(a.path)][1], loader: 'js' }));
+      },
+    }],
+  });
+  API = await import(pathToFileURL(out).href);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// 가짜 D1 — linkedin_posts 한 표(이 API 가 쓰는 문장 4종만)
+function fakeD1(initial = []) {
+  const rows = new Map(initial.map((r) => [r.urn, { slug: null, title: null, title_ko: null, attempts: 0, last_error: null, commit_sha: null, ...r }]));
+  const log = [];
+  const exec = (sql, a, mode) => {
+    log.push(sql.trim().split(/\s+/).slice(0, 2).join(' '));
+    if (/^SELECT urn, ts_ms/.test(sql.trim())) return { results: [...rows.values()].map((r) => ({ ...r })) };
+    if (sql.includes("'processing'")) { // 처리 중 표시
+      const [urn, ts, now, stale] = a; const r = rows.get(urn);
+      if (!r) { rows.set(urn, { urn, ts_ms: ts, status: 'pending', slug: null, title: null, title_ko: null, attempts: 0, last_error: 'processing', updated_at: now }); return { urn }; }
+      if (r.status === 'pending' && (r.last_error == null || !['processing', 'committing'].includes(r.last_error) || r.updated_at < stale)) { r.last_error = 'processing'; r.updated_at = now; return { urn }; }
+      return null;
+    }
+    if (/^UPDATE linkedin_posts SET slug/.test(sql.trim())) { // 커밋 직전 표시
+      if (globalThis.__li.failMark) throw new Error('D1 down');
+      const [urn, slug, title, title_ko, now] = a; const r = rows.get(urn);
+      if (r) Object.assign(r, { slug, title, title_ko, last_error: 'committing', updated_at: now });
+      return null;
+    }
+    if (sql.includes('RETURNING attempts, status')) { // 실패 기록
+      const [urn, ts, status, inc, err, now, max] = a; const r = rows.get(urn);
+      if (!r) { const n = { urn, ts_ms: ts, status, attempts: inc, last_error: err, updated_at: now }; rows.set(urn, n); return { attempts: n.attempts, status: n.status }; }
+      r.attempts += inc; r.status = status === 'failed' || r.attempts >= max ? 'failed' : 'pending'; r.last_error = err; r.updated_at = now;
+      return { attempts: r.attempts, status: r.status };
+    }
+    if (sql.includes("'published'")) { // 게시 기록
+      if (globalThis.__li.failPublish > 0) { globalThis.__li.failPublish--; throw new Error('D1 down'); }
+      const [urn, ts, slug, title, title_ko, sha, now] = a; const r = rows.get(urn) ?? { urn, ts_ms: ts, attempts: 0 };
+      Object.assign(r, { status: 'published', slug, title, title_ko, commit_sha: sha ?? r.commit_sha ?? null, last_error: null, updated_at: now }); rows.set(urn, r);
+      return null;
+    }
+    throw new Error('unexpected SQL ' + sql.slice(0, 40));
+  };
+  const stmt = (sql, a = []) => ({ bind: (...b) => stmt(sql, b), all: async () => exec(sql, a, 'all'), first: async () => exec(sql, a, 'first'), run: async () => { exec(sql, a, 'run'); return {}; } });
+  return { prepare: (sql) => stmt(sql), rows, log };
+}
+
+const KEY = 'k'.repeat(40);
+const idAt = (iso, low = 1n) => String((BigInt(Date.parse(iso)) << 22n) | low);
+const post = (iso, text, extra = {}) => ({ id: `urn:li:share:${idAt(iso)}`, author: L.ORG_URN, commentary: text, visibility: 'PUBLIC', lifecycleState: 'PUBLISHED', ...extra });
+const embedHtml = (text) => `<html><head><title>VanaM Inc. on LinkedIn</title></head><body><a>VanaM Inc.</a><p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>')}</p></body></html>`;
+
+/**
+ * 한 번 돌린다. o.embed(urn) → { status, html } | 'throw' · o.ai(callIndex, input) → 응답 | Error · o.gh(method, path, body, n) → 응답 덮기
+ */
+async function run({ body, key = KEY, method = 'POST', dry = false, env = {}, d = fakeD1(), embed, ai, gh = () => null, rl = { ok: true, remaining: 1, retryAfterSec: 0 }, headerKey = KEY, rawBody, chatResult = { sent: true, reason: 'ok' }, failPublish = 0, failMark = false } = {}) {
+  const state = { env: { LINKEDIN_INGEST_KEY: key, GITHUB_BLOG_TOKEN: 'ghtoken', ...env }, db: d, chats: [], buckets: [], refunds: [], rl, aiCalls: [], ghCalls: [], embedCalls: [], chatResult, failPublish, failMark };
+  if (state.env.AI === undefined) state.env.AI = { run: async (model, input) => { state.aiCalls.push({ model, input }); const r = ai ? ai(state.aiCalls.length - 1, input) : null; if (r instanceof Error) throw r; return r; } };
+  globalThis.__li = state;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.startsWith('https://www.linkedin.com/embed/')) {
+      state.embedCalls.push(u);
+      const e = embed ? embed(u) : { status: 200, html: '' };
+      if (e === 'throw') { const err = new Error('t'); err.name = 'TimeoutError'; throw err; }
+      // Response 는 200~599 만 받는다 — LinkedIn 의 999 는 비슷한 모양의 객체로 흉내 낸다
+      if (e.status < 200 || e.status > 599) return { status: e.status, ok: false, url: u, body: null, text: async () => '' };
+      const res = new Response(e.html ?? '', { status: e.status });
+      Object.defineProperty(res, 'url', { value: e.finalUrl ?? u });
+      return res;
+    }
+    if (u.startsWith('https://api.github.com/')) {
+      const m = (init.method ?? 'GET').toUpperCase(); const path = u.replace('https://api.github.com/repos/LeeJunHeon/vanam-website', '');
+      const b = init.body ? JSON.parse(init.body) : undefined;
+      state.ghCalls.push({ m, path, b, auth: init.headers?.Authorization, ua: init.headers?.['User-Agent'] });
+      const o = gh(m, path, b, state.ghCalls.filter((c) => c.m === m && c.path === path).length);
+      if (o === 'throw') { const err = new Error('t'); err.name = 'TimeoutError'; throw err; }
+      if (o) return new Response(JSON.stringify(o.body ?? {}), { status: o.status });
+      if (m === 'GET' && path.startsWith('/contents/')) return new Response('{}', { status: 404 });
+      if (m === 'POST' && path === '/git/blobs') return new Response(JSON.stringify({ sha: `blob${state.ghCalls.length}` }), { status: 201 });
+      if (m === 'GET' && path === '/git/ref/heads/main') return new Response(JSON.stringify({ object: { sha: 'head1' } }), { status: 200 });
+      if (m === 'GET' && path.startsWith('/git/commits/')) return new Response(JSON.stringify({ tree: { sha: 'tree0' } }), { status: 200 });
+      if (m === 'POST' && path === '/git/trees') return new Response(JSON.stringify({ sha: 'tree1' }), { status: 201 });
+      if (m === 'POST' && path === '/git/commits') return new Response(JSON.stringify({ sha: 'commit1' }), { status: 201 });
+      if (m === 'PATCH' && path === '/git/refs/heads/main') return new Response(JSON.stringify({ object: { sha: b.sha } }), { status: 200 });
+      return new Response('{}', { status: 500 });
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  const headers = { 'Content-Type': 'application/json', ...(headerKey != null ? { 'X-Ingest-Key': headerKey } : {}) };
+  const req = new Request(`https://vanam.co.kr/api/linkedin/ingest${dry ? '?dry=1' : ''}`, { method, headers, body: method === 'POST' ? (rawBody ?? JSON.stringify(body ?? { posts: [] })) : undefined });
+  const res = method === 'POST' ? await API.POST({ request: req }) : await API.ALL({ request: req });
+  let out = null; try { out = await res.json(); } catch { /* 빈 응답 */ }
+  return { status: res.status, out, state, d };
+}
+const aiGood = (title_en, title_ko, translation) => () => ({ output: [{ type: 'message', content: [{ type: 'output_text', text: '```json\n' + JSON.stringify({ title_en, title_ko, translation }) + '\n```' }] }] });
+
+// 인증·형식
+{
+  eq('키 미설정 → 503', (await run({ key: '' })).status, 503);
+  eq('키 31자 → 503(약한 키 거부)', (await run({ key: 'x'.repeat(31), headerKey: 'x'.repeat(31) })).status, 503);
+  const r = await run({ key: 'x'.repeat(32), headerKey: 'x'.repeat(32) });
+  eq('키 32자 → 동작(200)', r.status, 200);
+  eq('횟수 제한 버킷 이름 · 맞는 키는 되돌림', [r.state.buckets, r.state.refunds], [['linkedinIngest'], ['linkedinIngest']]);
+  eq('틀린 키는 되돌리지 않음', (await run({ headerKey: 'x'.repeat(40) })).state.refunds, []);
+  eq('키 다름 → 401 · 헤더 없음 → 401', [(await run({ headerKey: KEY.slice(1) + 'x' })).status, (await run({ headerKey: null })).status], [401, 401]);
+  eq('POST 아님 → 405', (await run({ method: 'GET' })).status, 405);
+  eq('횟수 초과 → 429(인증 전)', (await run({ rl: { ok: false, retryAfterSec: 9 }, headerKey: 'wrong' })).status, 429);
+  eq('JSON 아님 → 400 · 모양 다름 → 400 · 200,000자 넘음 → 413', [(await run({ rawBody: '{nope' })).status, (await run({ body: { data: 1 } })).status, (await run({ rawBody: JSON.stringify({ posts: [], pad: 'x'.repeat(200_001) }) })).status], [400, 400, 413]);
+  eq('시험 모드가 아니고 D1 없음 → 503', (await run({ d: null })).status, 503);
+}
+
+// 시험 모드 — 영어 원문 1건 + 제외·중복·기준 시각
+{
+  const text = 'Day 1 at {hashtag|\\#|CES2026} is a wrap! Thank you @[SelectUSA](urn:li:organization:1) for stopping by booth 60643.\n\nSee you tomorrow at 10:00.';
+  const plain = L.littleTextToPlain(text);
+  const ko = '#CES2026 1일차를 마쳤습니다! 60643번 부스에 들러주신 SelectUSA께 감사드립니다.\n\n내일 10:00에 뵙겠습니다.';
+  const body = { posts: [
+    post('2026-12-14T01:00:00Z', text),
+    { 'Post ID': 'urn:li:activity:7460128869891608576', 'Author ID': L.ORG_URN, 'Post Text': 'old', Visibility: 'PUBLIC', 'Lifecycle State': 'PUBLISHED' }, // 기존 마지막 글(기준 시각 전)
+    post('2026-05-13T00:48:46.500Z', 'near', { id: `urn:li:share:${idAt('2026-05-13T00:48:46.500Z')}` }), // 기존 글과 1.4초 차 → 중복(기준 시각 이후)
+    post('2026-04-01T00:00:00Z', 'before cutoff'),
+    post('2026-12-14T02:00:00Z', 'other', { author: 'urn:li:organization:999' }),
+    post('2026-12-14T03:00:00Z', 'private', { visibility: 'CONNECTIONS' }),
+    { id: 'urn:li:comment:1' },
+    'garbage',
+  ] };
+  const r = await run({ body, dry: true, embed: () => ({ status: 200, html: embedHtml(plain) }), ai: aiGood('Day 1 at CES 2026', 'CES 2026 첫째 날', ko) });
+  eq('시험: 200 · dry', [r.status, r.out.dry], [200, true]);
+  eq('시험: 집계(받음 8 · 대상 4 · 기존 글 ±3초 1 · 기준 시각 전 2)', [r.out.received, r.out.eligible, r.out.skippedExisting, r.out.beforeCutoff], [8, 4, 1, 2]);
+  eq('시험: 제외 사유', r.out.excluded.map((e) => e.reason), ['other_author', 'not_public', 'bad_id', 'not_object']);
+  eq('시험: 처리 결과', r.out.processed.map((p) => [p.status, p.slug, p.title, p.title_ko]), [['dry_run', 'day-1-at-ces-2026', 'Day 1 at CES 2026', 'CES 2026 첫째 날']]);
+  const j = r.out.drafts?.[0]?.json ?? {};
+  eq('시험: JSON 경로·대조', [r.out.drafts?.[0]?.path, r.out.drafts?.[0]?.check], ['src/content/blog/day-1-at-ces-2026.json', 'verified']);
+  eq('시험: JSON 본문(EN 원문 · KO 번역)', [j.body, j.body_ko, j.excerpt, j.excerpt_ko, j.date], [plain, ko, plain.split('\n')[0], ko.split('\n')[0], '2026-12-14']);
+  eq('시험: 스키마 통과 · embedHeight 없음', [blogSchema.safeParse(j).success, j.embedHeight], [true, undefined]);
+  eq('시험: 커밋·D1 쓰기·알림 없음', [r.state.ghCalls.filter((c) => c.m !== 'GET').length, r.d.log.filter((s) => s !== 'SELECT urn,').length, r.state.chats.length], [0, 0, 0]);
+  eq('시험: GitHub 경로 확인은 한다(GET contents · 토큰 · User-Agent)', r.state.ghCalls.map((c) => [c.m, c.path, c.auth, c.ua]), [['GET', '/contents/src/content/blog/day-1-at-ces-2026.json?ref=main', 'Bearer ghtoken', 'vanam-blog-ingest']]);
+  eq('시험: AI 1회 · 모델 · Responses 형식', [r.state.aiCalls.length, r.state.aiCalls[0]?.model, typeof r.state.aiCalls[0]?.input?.instructions], [1, L.AI_MODEL, 'string']);
+}
+
+// 한국어 원문 → KO 칸 원문 · EN 칸 번역, 숫자 검사도 같은 방향
+{
+  const kr = '반암이 9월 3일부터 SEMICON Taiwan 2026 부스 12에서 신제품을 선보입니다. 많은 관심 부탁드립니다! #SEMICONTaiwan';
+  const en = 'VanaM will showcase new products at SEMICON Taiwan 2026, booth 12, starting September 3. We look forward to your interest! #SEMICONTaiwan';
+  const r = await run({ body: [post('2026-12-14T05:00:00Z', kr)], dry: true, embed: () => ({ status: 200, html: embedHtml(kr) }), ai: aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', en) });
+  const j = r.out.drafts?.[0]?.json ?? {};
+  eq('한국어 원문: body=번역 · body_ko=원문 · 번역 확인 불필요', [j.body, j.body_ko, r.out.drafts?.[0]?.needsReview], [en, kr, false]);
+  ok('한국어 원문: AI 방향 Korean → English', r.state.aiCalls[0]?.input?.instructions.includes('Korean → English'));
+}
+
+// 실제 게시 — 2건 한 커밋 · D1 · 알림 · 리포스트(원문 없음) · 대조 불가
+{
+  const d = fakeD1();
+  const t1 = 'Thank you everyone who visited booth 60643!';
+  const r = await run({
+    d,
+    body: { posts: [post('2026-12-15T01:00:00Z', t1), post('2026-12-14T01:00:00Z', '', { reshareContext: { parent: 'urn:li:share:5' } })] },
+    embed: (u) => (u.includes(idAt('2026-12-15T01:00:00Z')) ? { status: 999 } : { status: 200, html: embedHtml('') }),
+    ai: aiGood('Thank You for Visiting Our Booth', '부스 방문에 감사드립니다', '60643번 부스를 방문해 주신 모든 분께 감사드립니다!'),
+  });
+  eq('게시: 처리 결과(오래된 글부터)', r.out.processed.map((p) => [p.status, p.slug]), [['published', 'shared-on-linkedin-december-14-2026'], ['published', 'thank-you-for-visiting-our-booth']]);
+  eq('게시: 커밋 sha', r.out.commit, 'commit1');
+  const posts = r.state.ghCalls.filter((c) => c.m !== 'GET' || !c.path.startsWith('/contents/')).map((c) => `${c.m} ${c.path.replace(/\/git\/commits\/\w+/, '/git/commits/:sha')}`);
+  eq('게시: Git Data API 순서(blob 2 → ref → commit → tree → commit → ref 갱신)', posts, ['POST /git/blobs', 'POST /git/blobs', 'GET /git/ref/heads/main', 'GET /git/commits/:sha', 'POST /git/trees', 'POST /git/commits', 'PATCH /git/refs/heads/main']);
+  const tree = r.state.ghCalls.find((c) => c.path === '/git/trees').b;
+  eq('게시: 트리(base_tree 위 · 파일 2개)', [tree.base_tree, tree.tree.map((t) => [t.path, t.mode, t.type])], ['tree0', [['src/content/blog/shared-on-linkedin-december-14-2026.json', '100644', 'blob'], ['src/content/blog/thank-you-for-visiting-our-booth.json', '100644', 'blob']]]);
+  const cm = r.state.ghCalls.find((c) => c.m === 'POST' && c.path === '/git/commits').b;
+  eq('게시: 커밋 메시지 첫 줄 · 부모', [cm.message.split('\n')[0], cm.parents], ['blog(auto): LinkedIn 글 2건 자동 게시 — shared-on-linkedin-december-14-2026, thank-you-for-visiting-our-booth', ['head1']]);
+  eq('게시: ref 갱신 force:false', r.state.ghCalls.find((c) => c.m === 'PATCH').b, { sha: 'commit1', force: false });
+  const blob = JSON.parse(r.state.ghCalls.find((c) => c.path === '/git/blobs').b.content);
+  eq('게시: 리포스트 JSON(표준 문장 · 1160 · 고정 제목)', [blob.body, blob.body_ko, blob.embedHeight, blob.title, blob.title_ko], [L.REPOST_BODY.en, L.REPOST_BODY.ko, 1160, 'Shared on LinkedIn — December 14, 2026', 'LinkedIn 공유 — 2026년 12월 14일']);
+  eq('게시: 리포스트는 AI 를 부르지 않는다(AI 1회)', r.state.aiCalls.length, 1);
+  eq('게시: D1 published 2건', [...d.rows.values()].map((x) => [x.status, x.slug, x.commit_sha]).sort(), [['published', 'shared-on-linkedin-december-14-2026', 'commit1'], ['published', 'thank-you-for-visiting-our-booth', 'commit1']]);
+  eq('게시: 알림 1건(linkedin 채널)', r.state.chats.map((c) => c.channel), ['linkedin']);
+  const msg = r.state.chats[0]?.text ?? '';
+  ok('게시 알림: 제목·한국어 주소·원문 주소·배포 안내·대조 불가 표시', msg.includes('부스 방문에 감사드립니다') && msg.includes('https://vanam.co.kr/ko/blog/thank-you-for-visiting-our-booth/') && msg.includes(`https://www.linkedin.com/feed/update/urn:li:share:${idAt('2026-12-15T01:00:00Z')}/`) && msg.includes('배포 반영까지 몇 분') && msg.includes('LinkedIn 대조 불가(http_999)'), msg);
+  ok('게시: 외부 하위 요청 50개 이하', r.out.subrequests <= 50 && r.out.subrequests > 0, String(r.out.subrequests));
+  // 같은 글을 다시 보내면 D1 published 로 건너뛴다
+  const again = await run({ d, body: { posts: [post('2026-12-15T01:00:00Z', t1)] } });
+  eq('다시 보냄 → D1 published 로 건너뜀', [again.out.skippedExisting, again.out.processed.length, again.state.aiCalls.length], [1, 0, 0]);
+}
+
+// LinkedIn 대조 불일치 → pending · 시도 3회 → failed · 알림
+{
+  const d = fakeD1();
+  const body = { posts: [post('2026-12-15T02:00:00Z', 'Hello from VanaM at booth 7')] };
+  const embed = () => ({ status: 404 });
+  const r1 = await run({ d, body, embed });
+  eq('불일치: pending · 시도 1 · AI 안 부름 · 커밋 없음', [r1.out.processed[0]?.status, r1.out.processed[0]?.reason, [...d.rows.values()][0].attempts, r1.state.aiCalls.length, r1.state.ghCalls.length], ['pending', 'linkedin_mismatch:http_404', 1, 0, 0]);
+  ok('불일치: 실패 알림(원인·글 번호)', r1.state.chats[0]?.text.includes('LinkedIn 자동 게시 실패') && r1.state.chats[0]?.text.includes('linkedin_mismatch:http_404') && r1.state.chats[0]?.text.includes('urn:li:share:'));
+  await run({ d, body, embed });
+  const r3 = await run({ d, body, embed });
+  eq('불일치 3회 → failed · 알림에 재시도 멈춤', [r3.out.processed[0]?.status, [...d.rows.values()][0].status, r3.state.chats[0]?.text.includes('자동 재시도 멈춤')], ['failed', 'failed', true]);
+  const r4 = await run({ d, body, embed });
+  eq('failed 는 다시 처리하지 않는다', [r4.out.processed.length, r4.out.errors.map((e) => e.reason)], [0, ['failed_3_attempts']]);
+  const nv = await run({ dry: true, body, embed: () => ({ status: 200, html: '<html><title>x</title><p>Other company</p></html>' }) });
+  eq('불일치: 반암 글이 아님', nv.out.processed[0]?.reason, 'linkedin_mismatch:not_vanam');
+  const bd = await run({ dry: true, body, embed: () => ({ status: 200, html: embedHtml('Something else entirely written here') }) });
+  eq('불일치: 본문이 다름', bd.out.processed[0]?.reason, 'linkedin_mismatch:body_differs');
+  const to = await run({ dry: true, body, embed: () => 'throw', ai: aiGood('Hello From VanaM', '반암 인사', '7번 부스에서 반암이 인사드립니다') });
+  eq('차단됨(시간 초과) → 게시 진행 · 대조 표시', [to.out.processed[0]?.status, to.out.drafts?.[0]?.check], ['dry_run', 'blocked:timeout']);
+}
+
+// 번역 숫자 불일치 2회 → 번역 칸에 원문 · 번역 확인 알림
+{
+  const src = 'We met 25 partners at booth 60643.';
+  const plain = src;
+  const r = await run({ body: [post('2026-12-15T03:00:00Z', src)], embed: () => ({ status: 200, html: embedHtml(plain) }), ai: aiGood('Meeting Partners at Our Booth', '부스에서 만난 파트너들', '부스에서 파트너들을 만났습니다.') });
+  eq('숫자 불일치: AI 2회(재생성 1회)', r.state.aiCalls.length, 2);
+  ok('숫자 불일치: 재생성 요청에 숫자 안내', r.state.aiCalls[1]?.input?.instructions.includes('Copy every number exactly'));
+  const blob = JSON.parse(r.state.ghCalls.find((c) => c.path === '/git/blobs')?.b.content ?? '{}');
+  eq('숫자 불일치: body_ko 에 원문(EN)', [blob.body, blob.body_ko], [src, src]);
+  eq('숫자 불일치: 게시 알림 + 번역 확인 알림', r.state.chats.map((c) => [c.text.includes('LinkedIn 글 자동 게시 — 1건'), c.text.includes('번역 확인 필요 — 1건')]), [[true, false], [false, true]]);
+}
+
+// AI 한도 초과 → pending(시도 안 셈) · 나머지 글도 pending · 알림
+{
+  const d = fakeD1();
+  const body = [post('2026-12-15T04:00:00Z', 'Post one'), post('2026-12-15T05:00:00Z', 'Post two')];
+  const r = await run({ d, body, embed: (u) => ({ status: 200, html: embedHtml(u.includes(idAt('2026-12-15T04:00:00Z')) ? 'Post one' : 'Post two') }), ai: () => new Error('4006: daily free allocation of 10,000 neurons exceeded') });
+  eq('AI 한도: 처리 결과', r.out.processed.map((p) => [p.status, p.reason]), [['pending', 'ai_quota'], ['pending', 'ai_quota']]);
+  eq('AI 한도: 두 번째 글은 AI 를 부르지 않고 pending', [r.out.pending.map((p) => p.reason).sort(), r.state.aiCalls.length], [['ai_quota', 'ai_quota'], 1]);
+  eq('AI 한도: 두 글 모두 처리 중 표시가 풀림', [...d.rows.values()].map((x) => x.last_error), ['ai_quota', 'ai_quota']);
+  eq('AI 한도: 시도 횟수는 세지 않는다', [...d.rows.values()].map((x) => x.attempts), [0, 0]);
+  ok('AI 한도: 실패 알림', r.state.chats.some((c) => c.text.includes('ai_quota')));
+  const e = await run({ body: [post('2026-12-15T06:00:00Z', 'Post three')], embed: () => ({ status: 200, html: embedHtml('Post three') }), ai: () => new Error('InferenceUpstreamError') });
+  eq('AI 기타 오류: messages 형식으로 한 번 더 → 그래도 실패면 pending(오류 이름만)', [e.state.aiCalls.length, Array.isArray(e.state.aiCalls[1]?.input?.messages), e.out.processed[0]?.reason], [2, true, 'ai_error:Error']);
+  const bad = await run({ dry: true, body: [post('2026-12-15T06:30:00Z', 'Post four')], embed: () => ({ status: 200, html: embedHtml('Post four') }), ai: () => ({ response: 'I cannot do that' }) });
+  eq('AI 응답이 JSON 아님 → pending(ai_bad_output)', bad.out.processed[0]?.reason, 'ai_bad_output');
+}
+
+// 3건 제한 · 같은 요청 안 같은 글 · 토큰 없음 · 금지 문자열 · ref 충돌 재시도 · 처리 중 표시 · 제목·slug 충돌
+{
+  const many = [5, 1, 4, 2, 3].map((h) => post(`2026-12-16T0${h}:00:00Z`, `Update number ${h}`));
+  const aiN = (i, input) => ({ response: JSON.stringify({ title_en: `Update ${input.input.slice(-1)} From Vanam`, title_ko: `소식 ${input.input.slice(-1)}`, translation: `소식 ${input.input.slice(-1)}번` }) });
+  const r = await run({ dry: true, body: many, embed: (u) => { const h = [1, 2, 3, 4, 5].find((x) => u.includes(idAt(`2026-12-16T0${x}:00:00Z`))); return { status: 200, html: embedHtml(`Update number ${h}`) }; }, ai: aiN });
+  eq('3건 제한: 오래된 3건 처리 · 2건 pending(limit)', [r.out.processed.map((p) => p.slug), r.out.pending.map((p) => p.reason)], [['update-1-from-vanam', 'update-2-from-vanam', 'update-3-from-vanam'], ['limit', 'limit']]);
+  const sameTwice = [post('2026-12-16T07:00:00Z', 'Same'), { ...post('2026-12-16T07:00:01Z', 'Same'), id: `urn:li:activity:${idAt('2026-12-16T07:00:01Z')}` }];
+  const s = await run({ dry: true, body: sameTwice, embed: () => ({ status: 200, html: embedHtml('Same') }), ai: aiGood('Same Post Title Here', '같은 글', '같은') });
+  eq('같은 요청의 같은 글(다른 URN·1초 차) → 하나만', [s.out.processed.length, s.out.skippedExisting], [1, 1]);
+  const nt = await run({ env: { GITHUB_BLOG_TOKEN: '' }, body: [post('2026-12-16T08:00:00Z', 'x')] });
+  eq('토큰 없음 → pending · AI·LinkedIn 안 부름 · 알림', [nt.out.processed[0]?.reason, nt.state.aiCalls.length, nt.state.embedCalls.length, nt.state.chats.length], ['no_github_token', 0, 0, 1]);
+  const bad = `Our webhook is https://${WEBHOOK_HOST}/v1/x`;
+  const fb = await run({ body: [post('2026-12-16T09:00:00Z', bad)], embed: () => ({ status: 200, html: embedHtml(bad) }), ai: aiGood('A Strange Post Title', '이상한 글', `웹훅은 https://${WEBHOOK_HOST}/v1/x 입니다`) });
+  eq('금지 문자열 → failed · 커밋 없음', [fb.out.processed[0]?.status, fb.out.processed[0]?.reason, fb.state.ghCalls.filter((c) => c.m !== 'GET').length], ['failed', 'forbidden_text:chat-webhook-host', 0]);
+  const cf = await run({ body: [post('2026-12-16T10:00:00Z', 'Conflict test post')], embed: () => ({ status: 200, html: embedHtml('Conflict test post') }), ai: aiGood('Conflict Test Post', '충돌 시험', '충돌 시험 글'), gh: (m, path, b, n) => (m === 'PATCH' && n === 1 ? { status: 422, body: { message: 'Update is not a fast forward' } } : null) });
+  eq('ref 충돌 1회 → 최신 main 위에서 재시도 성공', [cf.out.commit, cf.state.ghCalls.filter((c) => c.m === 'PATCH').length, cf.state.ghCalls.filter((c) => c.path === '/git/blobs').length], ['commit1', 2, 1]);
+  const cf2 = await run({ body: [post('2026-12-16T11:00:00Z', 'Conflict twice')], embed: () => ({ status: 200, html: embedHtml('Conflict twice') }), ai: aiGood('Conflict Twice Post', '두 번 충돌', '두 번 충돌'), gh: (m) => (m === 'PATCH' ? { status: 422 } : null) });
+  eq('ref 충돌 2회 → pending · 실패 알림', [cf2.out.processed[0]?.status, cf2.out.processed[0]?.reason, cf2.state.chats.length], ['pending', 'github_commit_failed:ref_update:http_422', 1]);
+  const busyUrn = `urn:li:share:${idAt('2026-12-16T12:00:00Z')}`;
+  const busy = await run({ d: fakeD1([{ urn: busyUrn, ts_ms: 1, status: 'pending', last_error: 'processing', updated_at: new Date().toISOString() }]), body: [post('2026-12-16T12:00:00Z', 'busy')] });
+  eq('처리 중 표시가 살아 있으면 건너뜀(in_progress)', [busy.out.pending.map((p) => p.reason), busy.state.aiCalls.length], [['in_progress'], 0]);
+  const taken = await run({ dry: true, body: [post('2026-12-16T13:00:00Z', 'Thank you SelectUSA')], embed: () => ({ status: 200, html: embedHtml('Thank you SelectUSA') }), ai: aiGood('Thank You, SelectUSA', 'SelectUSA에 감사드리며', 'SelectUSA에 감사드립니다'),
+    gh: (m, path) => (path.includes('thank-you-selectusa-december-2026.json') ? { status: 200, body: {} } : null) });
+  eq('제목 중복 → 구분어 · slug 저장소에 있으면 -2', [taken.out.processed[0]?.title, taken.out.processed[0]?.title_ko, taken.out.processed[0]?.slug], ['Thank You, SelectUSA — December 2026', 'SelectUSA에 감사드리며 — 2026년 12월', 'thank-you-selectusa-december-2026-2']);
+}
+
+// 리뷰 반영 — 두 번 게시 막기 · 실패 정책
+{
+  const P = (iso, t) => [post(iso, t)];
+  const E = (t) => () => ({ status: 200, html: embedHtml(t) });
+  // ref 갱신 응답이 끊겼지만 GitHub 에는 반영됨 → main 을 다시 읽어 성공 처리
+  let refReads = 0;
+  const to = await run({ body: P('2026-12-16T14:00:00Z', 'Timeout post'), embed: E('Timeout post'), ai: aiGood('Timeout Post Title', '시간 초과 글', '시간 초과 글'),
+    gh: (m, path) => {
+      if (m === 'PATCH') return 'throw';
+      if (m === 'GET' && path === '/git/ref/heads/main') return ++refReads === 1 ? { status: 200, body: { object: { sha: 'head1' } } } : { status: 200, body: { object: { sha: 'commit1' } } };
+      return null;
+    } });
+  eq('ref 갱신 시간 초과 + main 이 우리 커밋 → 게시 성공', [to.out.processed[0]?.status, to.out.commit], ['published', 'commit1']);
+  // 재시도 때 그사이 같은 경로가 생기면 덮어쓰지 않는다
+  let contentsN = 0;
+  const sc = await run({ body: P('2026-12-16T15:00:00Z', 'Slug race'), embed: E('Slug race'), ai: aiGood('Slug Race Post', '경합 글', '경합 글'),
+    gh: (m, path, b, n) => (m === 'PATCH' && n === 1 ? { status: 422 } : m === 'GET' && path.startsWith('/contents/') ? (++contentsN === 1 ? { status: 404 } : { status: 200, body: {} }) : null) });
+  eq('충돌 재시도 중 같은 경로가 생김 → 덮어쓰지 않고 pending', [sc.out.processed[0]?.reason, sc.state.ghCalls.filter((c) => c.m === 'PATCH').length], ['github_commit_failed:slug_conflict', 1]);
+  // 커밋 성공 뒤 D1 기록 2번 실패 → 'committing' 표시가 남고, 다음 요청은 저장소에서 찾아 기록만 한다
+  const d = fakeD1();
+  const urn = `urn:li:share:${idAt('2026-12-16T16:00:00Z')}`;
+  const r1 = await run({ d, body: P('2026-12-16T16:00:00Z', 'Committed post'), embed: E('Committed post'), ai: aiGood('Committed Post Title', '커밋된 글', '커밋된 글'), failPublish: 2 });
+  eq('D1 게시 기록 2회 실패 → 게시는 됨 · committing 표시 · 알림', [r1.out.processed[0]?.status, d.rows.get(urn)?.last_error, d.rows.get(urn)?.slug, r1.state.chats.some((c) => c.text.includes('d1_publish_record_failed'))], ['published', 'committing', 'committed-post-title', true]);
+  d.rows.get(urn).updated_at = '2000-01-01T00:00:00.000Z'; // 10분 지남
+  const r2 = await run({ d, body: P('2026-12-16T16:00:00Z', 'Committed post'), embed: E('Committed post'), ai: aiGood('X', 'Y', 'Z'), gh: (m, path) => (path.includes('committed-post-title.json') ? { status: 200, body: {} } : null) });
+  eq('다음 요청: 저장소에 있음 → published 로 기록만(AI·커밋 없음)', [r2.out.processed[0]?.reason, d.rows.get(urn)?.status, r2.state.aiCalls.length, r2.state.ghCalls.filter((c) => c.m !== 'GET').length], ['recovered_existing_commit', 'published', 0, 0]);
+  const r1b = await run({ d: fakeD1(), body: P('2026-12-16T16:30:00Z', 'Retry rec'), embed: E('Retry rec'), ai: aiGood('Retry Record Post', '재기록', '재기록'), failPublish: 1 });
+  eq('D1 게시 기록 1회 실패 → 한 번 더 해서 성공(알림은 게시 1건만)', [r1b.out.errors, r1b.state.chats.length], [[], 1]);
+  // 커밋 직전 표시가 살아 있으면 다른 요청이 가져가지 않는다
+  const busyD = fakeD1([{ urn, ts_ms: 1, status: 'pending', last_error: 'committing', slug: 's-s-s', updated_at: new Date().toISOString() }]);
+  busyD.rows.get(urn).status = 'pending';
+  const busy = await run({ d: busyD, body: P('2026-12-16T16:00:00Z', 'Committed post') });
+  eq('committing 10분 안 → in_progress', busy.out.pending.map((p) => p.reason), ['in_progress']);
+  // 커밋 직전 표시 실패 → 커밋하지 않는다
+  const mk = await run({ body: P('2026-12-16T17:00:00Z', 'Mark fail'), embed: E('Mark fail'), ai: aiGood('Mark Fail Post', '표시 실패', '표시 실패'), failMark: true });
+  eq('커밋 직전 표시 실패 → 커밋 없음 · pending', [mk.out.processed[0]?.reason, mk.state.ghCalls.filter((c) => c.m !== 'GET').length], ['d1_mark_failed', 0]);
+  // 토큰 거부(401) → 시도 횟수 안 셈 · 나머지 글은 AI 를 부르지 않는다
+  const d2 = fakeD1();
+  const two = [post('2026-12-16T18:00:00Z', 'Tok one'), post('2026-12-16T19:00:00Z', 'Tok two')];
+  const tk = await run({ d: d2, body: two, embed: (u) => ({ status: 200, html: embedHtml(u.includes(idAt('2026-12-16T18:00:00Z')) ? 'Tok one' : 'Tok two') }), ai: aiGood('Token Post Title', '토큰 글', '토큰 글'), gh: (m, path) => (path.startsWith('/contents/') ? { status: 401 } : null) });
+  eq('토큰 거부 → 두 글 모두 pending · AI 1회 · 시도 0', [tk.out.processed.map((p) => p.reason), tk.state.aiCalls.length, [...d2.rows.values()].map((x) => x.attempts)], [['github_token_rejected', 'github_token_rejected'], 1, [0, 0]]);
+  // GitHub 커밋 실패는 시도 횟수를 세지 않는다
+  const d3 = fakeD1();
+  await run({ d: d3, body: P('2026-12-16T20:00:00Z', 'Gh down'), embed: E('Gh down'), ai: aiGood('GitHub Down Post', '깃허브 장애', '깃허브 장애'), gh: (m) => (m === 'POST' ? { status: 502 } : null) });
+  eq('커밋 실패 → 시도 0 · pending', [...d3.rows.values()].map((x) => [x.status, x.attempts]), [['pending', 0]]);
+  // 재생성이 깨져도 첫 번역으로 '번역 확인 필요' 게시
+  const src = 'We met 25 partners at booth 60643.';
+  const keep = await run({ dry: true, body: P('2026-12-16T21:00:00Z', src), embed: E(src), ai: (i) => (i === 0 ? aiGood('Partners at Booth', '부스의 파트너', '부스에서 파트너를 만났습니다')() : { response: 'garbage' }) });
+  eq('재생성 응답 깨짐 → 첫 결과 + 번역 확인 필요', [keep.out.processed[0]?.status, keep.out.drafts?.[0]?.needsReview, keep.out.drafts?.[0]?.json.title], ['dry_run', true, 'Partners at Booth']);
+  const keep2 = await run({ dry: true, body: P('2026-12-16T21:30:00Z', src), embed: E(src), ai: (i) => (i === 0 ? aiGood('Partners Again Here', '파트너 다시', '파트너를 만났습니다')() : new Error('InferenceUpstreamError')) });
+  eq('재생성 호출 실패 → 첫 결과 + 번역 확인 필요', [keep2.out.processed[0]?.status, keep2.out.drafts?.[0]?.needsReview], ['dry_run', true]);
+  // D1 읽기 실패 → 알림 · 알림 전송 결과를 응답에 남김
+  const broken = { prepare: () => ({ bind() { return this; }, all: async () => { throw new Error('x'); }, first: async () => { throw new Error('x'); }, run: async () => { throw new Error('x'); } }) };
+  const rd = await run({ d: broken, body: P('2026-12-16T22:00:00Z', 'x'), chatResult: { sent: false, reason: 'no_webhook' } });
+  eq('D1 읽기 실패 → 200 · ok:false · 알림 시도 · 전송 결과 기록', [rd.status, rd.out.ok, rd.state.chats.length, rd.out.notified], [200, false, 1, [{ ref: 'failed', sent: false, reason: 'no_webhook' }]]);
+}
+// JSON-LD 출력 이스케이프
+{
+  const { jsonLdString } = await import('../src/lib/json-ld.js');
+  const v = { headline: '</script><script>alert(1)</script>', b: 'R&D' };
+  const out = jsonLdString(v);
+  eq('JSON-LD: 꺾쇠 이스케이프 · 값은 그대로', [out.includes('<'), out.includes('>'), JSON.parse(out)], [false, false, v]);
+  eq('JSON-LD: 꺾쇠 없는 값은 JSON.stringify 와 같다', jsonLdString({ a: '반암 VanaM — "x" & y' }), JSON.stringify({ a: '반암 VanaM — "x" & y' }));
+}
+
+if (failed) {
+  console.error(`\nLinkedIn 자동 게시 테스트 실패 — ${failed}/${total}건.`);
+  process.exit(1);
+}
+console.log(`✓ LinkedIn 자동 게시 — ${total}건 통과 (정규화·little text·시각·기준 시각·±3초·slug·60자·숫자·언어·금지 문자열·키·스키마·대조 + 수신 API 전체 흐름)`);

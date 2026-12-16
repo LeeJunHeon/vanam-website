@@ -15,5 +15,8 @@
   },
   "d1_databases": [
     { "binding": "DB", "database_name": "vanam-orders" }
-  ]
+  ],
+  // Workers AI — LinkedIn 글 자동 게시(api/linkedin/ingest)의 번역·제목 생성. 모델은 src/lib/linkedin-ingest.js 의 AI_MODEL 한 곳.
+  // 무료 한도는 계정 전체 하루 10,000 뉴런(ERP 챗봇과 공유) — 넘으면 그 글은 pending 으로 두고 알림만 보낸다.
+  "ai": { "binding": "AI" }
 }

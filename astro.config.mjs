@@ -1,5 +1,6 @@
 // @ts-check
-import { rmSync } from 'node:fs';
+import { rmSync, readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 
 import tailwindcss from '@tailwindcss/vite';
@@ -49,6 +50,30 @@ const cloudflareWorkersDevShim = {
   },
 };
 
+// ── 기존 블로그 글 최소 목록 (LinkedIn 자동 게시용, 12-16) ─────────────────
+// api/linkedin/ingest 가 "이미 블로그에 있는 글인가"(번호·작성 시각)와 제목·slug 중복을 판정할 때 쓴다.
+// 빌드 때 src/content/blog/*.json 에서 slug·title·title_ko·url·linkedinUrl 만 뽑아 Worker 번들에 넣는다 — 본문은 넣지 않는다.
+// (getCollection 으로 읽으면 요청마다 전체 콘텐츠를 풀어야 해 CPU 10ms 한도에 부담이다)
+const BLOG_INDEX_ID = 'virtual:vanam-blog-index';
+const blogIndexModule = {
+  name: 'vanam:blog-index',
+  resolveId(id) {
+    if (id === BLOG_INDEX_ID) return '\0' + BLOG_INDEX_ID;
+  },
+  load(id) {
+    if (id !== '\0' + BLOG_INDEX_ID) return;
+    const dir = new URL('./src/content/blog/', import.meta.url);
+    const rows = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => {
+      const file = new URL(f, dir);
+      this.addWatchFile(fileURLToPath(file));
+      const d = JSON.parse(readFileSync(file, 'utf8'));
+      const s = (v) => (typeof v === 'string' ? v : '');
+      return { slug: f.slice(0, -5), title: s(d.title), title_ko: s(d.title_ko), url: s(d.url), linkedinUrl: s(d.linkedinUrl) };
+    });
+    return `export default ${JSON.stringify(rows)};`;
+  },
+};
+
 // ── 빌드 시작 시 콘텐츠 레이어 캐시 삭제 (지뢰 ㊶ 의 근본 대책) ─────────────
 // Astro 는 콘텐츠 컬렉션을 node_modules/.astro/data-store.json 에 캐시하는데,
 // 이 캐시는 **삭제된 항목을 지워주지 않는다.** 그래서 글을 지워도 다음 빌드에서
@@ -94,6 +119,10 @@ export default defineConfig({
     ? cloudflare({
         // 이미지는 기존처럼 빌드 시점에 webp로 최적화 (Cloudflare 유료 이미지 리사이징 불필요)
         imageService: 'compile',
+        // 원격 바인딩 끔(12-16): wrangler.jsonc 에 Workers AI 바인딩(로컬 구현이 없는 원격 전용)이 생기자
+        //   빌드의 프리렌더 단계가 원격 프록시 세션을 열려다 CLOUDFLARE_API_TOKEN 이 없어 실패했다.
+        //   빌드·미리보기에서 원격 연결만 끄는 옵션이다 — 배포된 Worker 의 env.AI 바인딩(dist/server/wrangler.json)은 그대로다.
+        remoteBindings: false,
       })
     : undefined,
 
@@ -111,7 +140,7 @@ export default defineConfig({
     //   이제 편집자는 배포된 사이트의 /keystatic 을 쓰므로 그 목적이 사라졌고,
     //   오히려 Keystatic Cloud 의 로컬 허용 주소가 http://127.0.0.1 이라 HTTPS 면 인증이 안 맞는다.
     //   localhost/127.0.0.1 은 HTTP 여도 보안 컨텍스트라 crypto.subtle 이 그대로 동작한다.
-    plugins: isBuild ? [tailwindcss()] : [tailwindcss(), cloudflareWorkersDevShim],
+    plugins: isBuild ? [tailwindcss(), blogIndexModule] : [tailwindcss(), blogIndexModule, cloudflareWorkersDevShim],
     // src/lib/chat-send.ts 가 읽는 빌드 표식. scripts/check-chat-guard.mjs 가 번들에서 확인한다.
     define: {
       __VANAM_CHAT_MODE__: JSON.stringify(CHAT_MODE),

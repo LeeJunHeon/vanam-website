@@ -126,6 +126,14 @@ const SCHEMA = [
     seen_total INTEGER, price_sha TEXT, note TEXT, created_at TEXT NOT NULL,
     UNIQUE (inquiry_id, rev))`,
   // (inquiry_id, rev) 조회는 UNIQUE 의 자동 인덱스가 맡는다 — 같은 열의 인덱스를 따로 두면 개정 저장마다 쓰기만 는다.
+
+  // ── LinkedIn 글 자동 게시 기록 (12-16) ─────────────────────────────────
+  // api/linkedin/ingest 가 쓴다. 글 하나(URN)당 한 줄 — 게시됨(published)·대기(pending)·실패(failed — 3회 실패, 자동 재시도 멈춤)·건너뜀(skipped).
+  // 게시된 글은 다음 요청에서 건너뛰고, 제목·slug 는 새 글의 중복 판정에 쓴다. 컬럼 설명은 migrations/0001_init.sql.
+  `CREATE TABLE IF NOT EXISTS linkedin_posts (
+    urn TEXT PRIMARY KEY, ts_ms INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    slug TEXT, title TEXT, title_ko TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT, commit_sha TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 ];
 
 // 이미 만들어진 테이블에 컬럼을 덧붙일 때 쓴다.

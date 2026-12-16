@@ -113,6 +113,16 @@ eq('alert 설정만 있음(기존 방 없음) → 오류 방만', chatTargets('a
 eq('둘 다 없음 → 빈 목록(웹훅 미설정)', [chatTargets('alert', { main: '', alert: '' }), chatTargets('main', {}), chatTargets('alert', undefined)], [[], [], []]);
 eq('두 값이 같으면 한 번만', chatTargets('alert', { main: M, alert: M }), [{ channel: 'alert', url: M }]);
 eq('main 채널은 오류 방으로 대체하지 않는다', chatTargets('main', { main: '', alert: A }), []);
+// linkedin 채널(12-16 — LinkedIn 자동 게시 알림): 전용 방 → 오류 방 → 기존 방
+{
+  const L = 'https://example.invalid/linkedin';
+  eq('linkedin 채널 이름', chatChannelOf('linkedin'), 'linkedin');
+  eq('linkedin 셋 다 있음 → 전용·오류·기존 순', chatTargets('linkedin', { main: M, alert: A, linkedin: L }), [{ channel: 'linkedin', url: L }, { channel: 'alert', url: A }, { channel: 'main', url: M }]);
+  eq('linkedin 전용 방 없음 → alert 규칙', chatTargets('linkedin', { main: M, alert: A, linkedin: '' }), [{ channel: 'alert', url: A }, { channel: 'main', url: M }]);
+  eq('linkedin 전용·오류 방 없음 → 기존 방', chatTargets('linkedin', { main: M }), [{ channel: 'main', url: M }]);
+  eq('linkedin 같은 값은 한 번만', chatTargets('linkedin', { main: M, alert: M, linkedin: M }), [{ channel: 'linkedin', url: M }]);
+  eq('main·alert 채널은 linkedin 방으로 가지 않는다', [chatTargets('main', { main: M, linkedin: L }), chatTargets('alert', { main: M, alert: A, linkedin: L })], [[{ channel: 'main', url: M }], [{ channel: 'alert', url: A }, { channel: 'main', url: M }]]);
+}
 eq('대체 판정 — 전송 실패만', [{ sent: false, reason: 'http_error' }, { sent: false, reason: 'fetch_error' }, { sent: true, reason: 'ok' },
   { sent: false, reason: 'no_webhook' }, { sent: false, reason: 'blocked_build' }, null].map(chatShouldFallback), [true, true, false, false, false, false]);
 async function deliver(channel, urls, results) {

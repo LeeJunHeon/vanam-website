@@ -5,13 +5,14 @@
 //   SEO 정공법의 골격: 본문·사진이 우리 도메인의 실제 HTML 로 렌더되어 색인된다.
 //   마크다운 → HTML 변환은 빌드 타임(marked)이라 클라이언트 비용 0.
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { clipMetaDescription } from '../../lib/meta-descriptions';
+import { showExcerptFor, blogMetaDescription } from '../../lib/blog-meta.js';
 import { localePath } from '../../lib/site-path.js';
 import { Image } from 'astro:assets';
 import type { ImageMetadata } from 'astro';
 import { renderBlogMarkdown } from '../../lib/blog-markdown.js';
 import { blogPath } from '../../lib/blog-path';
 import { toLinkedInEmbed, EMBED_DEFAULT_HEIGHT } from '../../lib/linkedin-embed.js';
+import { jsonLdString } from '../../lib/json-ld.js';
 
 const { post } = Astro.props;
 const locale = Astro.currentLocale ?? 'en';
@@ -56,78 +57,10 @@ const embedHeight = d.embedHeight ?? EMBED_DEFAULT_HEIGHT;
 // 요약(excerpt)은 ①목록 카드 미리보기 ②메타 설명 용도다.
 // 상세 페이지에서는 본문 전문이 바로 아래에 나오므로, 요약이 본문 첫머리와
 // 겹치면 같은 문장이 두 번 보인다(짧은 글은 통째로 중복). 겹칠 때는 렌더하지 않는다.
-// ⚠ description={excerpt || title} 은 그대로 둔다 — 메타 설명은 계속 필요하다.
-//   비교 기준: 마크다운 강조 마커(**, _, `)와 끝 문장부호·말줄임표를 걷어내고
-//   소문자로 맞춘다. 요약은 본문 첫 문장을 잘라 만든 것이라 이 차이만 보정하면 겹침이 잡힌다.
-const cmpKey = (v?: string) =>
-  (v ?? '')
-    .replace(/[*_`~]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[…."'’”),\]!?]+$/g, '')
-    .trim()
-    .toLowerCase();
-const bodyLead = cmpKey(
-  (bodyMd ?? '')
-    .split('\n')
-    .filter((l) => !l.trim().startsWith('#'))
-    .join(' '),
-);
-const excerptKey = cmpKey(excerpt);
-const showExcerpt = excerptKey.length > 0 && !bodyLead.startsWith(excerptKey);
-
-// ── 메타 설명 자동 보강 (0911c) ──────────────────────────────────────────
-// excerpt 가 없거나 너무 짧으면(이모지 한 줄짜리 제목 복붙이 많다) 검색 결과에
-// 보여줄 문장이 사실상 없다. 그런 글만 본문 첫 문단에서 순수 텍스트를 뽑아 채운다.
-//   ⚠️ 충분히 긴 excerpt 는 손대지 않는다 — 사람이 쓴 요약이 항상 낫다.
-//   ⚠️ 말줄임표(…)는 붙이지 않는다. 스니펫에서 잘릴 때 이중으로 지저분해진다.
-const MIN_DESC = 60;                         // 이보다 짧으면 보강 대상
-const DESC_LIMIT = isKo ? 140 : 155;         // 스니펫에 잘리지 않는 길이
-const plainFromMarkdown = (md: string) =>
-  md
-    .replace(/```[\s\S]*?```/g, ' ')          // 코드 블록
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')     // 이미지
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')   // 링크 → 링크 텍스트
-    .replace(/<[^>]+>/g, ' ')                 // 인라인 HTML
-    .split('\n')
-    .filter((l) => !l.trim().startsWith('#')) // 제목 줄 제외
-    .join(' ')
-    .replace(/[*_`~>]/g, '')                  // 강조·인용 마커
-    .replace(/\s+/g, ' ')
-    .trim();
-/**
- * 문장 경계를 우선하고, 없으면 단어 경계에서 자른다.
- * 한국어는 공백이 드물어 단어 경계만 쓰면 조사에서 끊긴다("…여러분의"). 문장 끝을 먼저 찾는다.
- */
-const clip = (text: string, limit: number) => {
-  if (text.length <= limit) return text;
-  const cut = text.slice(0, limit);
-  // 마침표·물음표·느낌표로 끝나는 마지막 지점(한도의 절반은 넘어야 너무 짧아지지 않는다)
-  let end = -1;
-  for (const re of [/[.!?](?=\s|$)/g]) {
-    let m;
-    while ((m = re.exec(cut))) if (m.index > limit * 0.5) end = m.index + 1;
-  }
-  if (end > 0) return cut.slice(0, end).trim();
-  const sp = cut.lastIndexOf(' ');
-  return (sp > limit * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:·—-]+$/, '').trim();
-};
-const rawDesc = (() => {
-  const base = (excerpt ?? '').trim();
-  if (base.length >= MIN_DESC) return base;
-  const plain = plainFromMarkdown(bodyMd ?? '');
-  if (!plain) return base || title;
-  // 짧은 excerpt 가 본문 첫머리와 겹치지 않으면 앞에 붙여 문맥을 살린다.
-  const lead = clip(plain, DESC_LIMIT);
-  if (base && !cmpKey(plain).startsWith(cmpKey(base))) {
-    return clip(`${base} ${lead}`, DESC_LIMIT);
-  }
-  return lead;
-})();
-// 최종 길이 보장 — excerpt 를 그대로 내보내는 경로(60자 이상)는 길이 제한이 없어 161자("…" 포함)짜리가 나갔다.
-//   160자를 넘으면 단어 경계에서 자르고 "…" 로 끝낸다(이미 "…" 로 끝나면 겹쳐 붙이지 않는다).
-//   ⚠️ 화면에 보이는 excerpt 문단은 건드리지 않는다 — 여기는 <head> 의 설명만.
-const autoDesc = clipMetaDescription(rawDesc, { ellipsis: true });
+// 메타 설명은 excerpt 가 짧으면 본문 첫 문단으로 보강하고 160자로 자른다(0911c).
+//   두 계산 모두 lib/blog-meta.js 한 곳 — 자동 게시(api/linkedin/ingest)가 커밋 전에 같은 함수로 60자 이상인지 확인한다.
+const showExcerpt = showExcerptFor(excerpt, bodyMd);
+const autoDesc = blogMetaDescription({ title, excerpt, bodyMd, isKo });
 
 const CAT_LABEL: Record<string, string> = { linkedin: 'LinkedIn', agent: 'Agent' };
 const cat = d.category ?? 'linkedin';
@@ -217,7 +150,7 @@ const t = {
     )}
   </article>
 
-  <script type="application/ld+json" is:inline set:html={JSON.stringify(ld)} />
+  <script type="application/ld+json" is:inline set:html={jsonLdString(ld)} />
 </BaseLayout>
 
 <style is:global>

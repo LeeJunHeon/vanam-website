@@ -50,6 +50,8 @@ export const RATE_RULES = {
   chatTest: { limit: 3, windowSec: 60 },
   // 주문 완료 페이지(/order/done?id=…): 주문번호를 바꿔 가며 주문 정보를 긁는 것을 막는다. 정상 고객은 새로고침 몇 번이면 끝난다.
   orderDone: { limit: 20, windowSec: 60 },
+  // LinkedIn 글 자동 게시 수신(api/linkedin/ingest): Make 가 하루 한 번 보낸다. 키 대입을 막으려고 인증 전에 센다 — 시간당 30회.
+  linkedinIngest: { limit: 30, windowSec: 60 * 60 },
 } satisfies Record<string, RateRule>;
 
 // 청소 기준: 가장 긴 창(현재 order = 1시간)의 2배를 지난 행은 어떤 규칙 판정에도 관여할 수 없다.

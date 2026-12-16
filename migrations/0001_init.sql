@@ -259,3 +259,21 @@ CREATE TABLE IF NOT EXISTS price_edit_log (
   before_json  TEXT,                        -- 바뀌기 전 행(추가면 NULL)
   after_json   TEXT                         -- 바뀐 뒤 행
 );
+
+-- ── LinkedIn 글 자동 게시 기록 (linkedin_posts) ─────────────────
+-- api/linkedin/ingest 가 쓴다. 글 하나(URN)당 한 줄. 게시된 글은 다음 요청에서 건너뛰고, 제목·slug 는 새 글 중복 판정에 쓴다.
+-- 시도가 3회에 이르면 failed 로 바꾸고 자동 재시도를 멈춘다. 다시 시도하려면:
+--   UPDATE linkedin_posts SET status = 'pending', attempts = 0 WHERE urn = 'urn:li:share:…';
+CREATE TABLE IF NOT EXISTS linkedin_posts (
+  urn          TEXT PRIMARY KEY,            -- urn:li:share|ugcPost|activity:번호
+  ts_ms        INTEGER NOT NULL,            -- 작성 시각(번호 >> 22, ms)
+  status       TEXT NOT NULL DEFAULT 'pending', -- pending | published | failed | skipped
+  slug         TEXT,                        -- 게시된 파일 이름(src/content/blog/<slug>.json)
+  title        TEXT,                        -- 영문 제목(게시된 글)
+  title_ko     TEXT,                        -- 한글 제목(게시된 글)
+  attempts     INTEGER NOT NULL DEFAULT 0,  -- 실패한 시도 횟수(AI 무료 한도 초과는 세지 않는다)
+  last_error   TEXT,                        -- 마지막 실패 사유(코드 — 비밀값·본문 없음)
+  commit_sha   TEXT,                        -- 게시 커밋
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);

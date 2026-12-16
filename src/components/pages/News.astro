@@ -6,6 +6,7 @@ import { Image } from 'astro:assets';
 import type { ImageMetadata } from 'astro';
 import siteData from '../../data/site.json';
 import { blogPath } from '../../lib/blog-path';
+import { jsonLdString } from '../../lib/json-ld.js';
 const locale = Astro.currentLocale ?? 'en';
 const site = siteData[locale] ?? siteData.en;
 const copy = site.news;
@@ -188,7 +189,7 @@ const fmtDate = (d) =>
     </div>
   </section>
 
-  <script type="application/ld+json" is:inline set:html={JSON.stringify(blogLd)} />
+  <script type="application/ld+json" is:inline set:html={jsonLdString(blogLd)} />
 
   <script>
     // 카테고리 필터 (클라이언트) — Shop 페이지와 동일 패턴

@@ -19,14 +19,16 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chatModeAtBuild } from '../src/lib/chat-mode.js';
+// 금지 문자열은 src/lib/source-guard.js 한 곳 — 자동 게시(api/linkedin/ingest)가 블로그 JSON 을 커밋하기 전에 같은 기준으로 본다.
+import { WEBHOOK_HOST, ALERT_KEY, LINKEDIN_CHAT_KEY, CHAT_ON } from '../src/lib/source-guard.js';
+export { WEBHOOK_HOST, ALERT_KEY };
 
 const MARKER_RE = /CHAT_MODE_(?:ON|OFF)/g;
-// 도메인도 조립해서 쓴다 — 이 저장소의 추가 줄에 웹훅 주소 조각이 없는지 검사할 때 걸리지 않도록.
-export const WEBHOOK_HOST = ['chat', 'googleapis', 'com'].join('.');
-const ON = ['CHAT', 'MODE', 'ON'].join('_'); // 이 파일도 src 밖이지만, 표식 문자열을 그대로 적지 않는다
+// 도메인·표식도 조립해서 쓴다(src/lib/source-guard.js) — 이 저장소의 추가 줄에 웹훅 주소 조각이 없는지 검사할 때 걸리지 않도록.
+const ON = CHAT_ON;
 const DEV_VARS = '.dev.vars';
-// 오류 알림 채팅방 웹훅 이름 — 기존 이름을 앞부분으로 품고 있어 위 규칙에도 걸리지만, 이름이 바뀌어도 놓치지 않게 따로 본다.
-export const ALERT_KEY = ['GOOGLE', 'CHAT', 'WEBHOOK', 'ALERT'].join('_');
+// 오류 알림 채팅방 웹훅 이름(ALERT_KEY)·LinkedIn 자동 게시 알림 채팅방 웹훅 이름(LINKEDIN_CHAT_KEY, 12-16) —
+// 기존 이름을 앞부분으로 품고 있어 위 규칙에도 걸리지만, 이름이 바뀌어도 놓치지 않게 따로 본다.
 const CHANNEL_FILE = 'lib/chat-channel.js';
 const WORKERS_ENV = ['cloudflare', 'workers'].join(':');
 
@@ -49,6 +51,8 @@ export function checkSource(srcDir) {
       errs.push(`src/${rel}: GOOGLE_CHAT_WEBHOOK 은 src/lib/chat-send.ts 에서만 읽는다`);
     if (text.includes(ALERT_KEY) && rel !== 'lib/chat-send.ts')
       errs.push(`src/${rel}: ${ALERT_KEY} 는 src/lib/chat-send.ts 에서만 읽는다`);
+    if (text.includes(LINKEDIN_CHAT_KEY) && rel !== 'lib/chat-send.ts')
+      errs.push(`src/${rel}: ${LINKEDIN_CHAT_KEY} 는 src/lib/chat-send.ts 에서만 읽는다`);
     if (rel === CHANNEL_FILE && (text.includes(WORKERS_ENV) || text.includes('process.env')))
       errs.push(`src/${rel}: 채널 판정 파일은 런타임 env 를 읽지 않는다 — 웹훅 값은 chat-send.ts 가 읽어 인자로 넘긴다`);
     if (text.includes(WEBHOOK_HOST))

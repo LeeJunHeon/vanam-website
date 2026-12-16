@@ -19,26 +19,19 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { mailModeAtBuild } from '../src/lib/mail-mode.js';
+// 금지 문자열은 src/lib/source-guard.js 한 곳 — 자동 게시(api/linkedin/ingest)가 블로그 JSON 을 커밋하기 전에 같은 기준으로 본다.
+import {
+  GMAIL_HOSTS, TOKEN_BACKUP_PATH, PDF_PATHS, SECRET_RES, GMAIL_KEYS, PDF_KEYS, MAIL_DEFINE, MAIL_LIVE, BUILD_MIME_RE,
+} from '../src/lib/source-guard.js';
+export { GMAIL_HOSTS, TOKEN_BACKUP_PATH, PDF_PATHS, SECRET_RES };
 
 const MARKER_RE = /MAIL_MODE_(?:LIVE|TEST)/g;
-// 표식·주소·비밀값 이름도 조립해서 쓴다 — 이 파일 자체가 검사에 걸리지 않게(src 밖이지만 같은 규칙).
-const LIVE = ['MAIL', 'MODE', 'LIVE'].join('_');
-export const GMAIL_HOSTS = [['gmail', 'googleapis', 'com'].join('.'), ['oauth2', 'googleapis', 'com'].join('.')];
-// 접근 토큰 예비 주소(11-27 — 기본 주소가 응답하지 않을 때 쓴다) — 이것도 mail-send.ts 에만
-export const TOKEN_BACKUP_PATH = ['www', 'googleapis', 'com'].join('.') + '/oauth2/';
-export const PDF_PATHS = [['browser', 'rendering'].join('-') + '/pdf', ['browser', 'run'].join('-') + '/pdf'];
-const DEFINE = ['__VANAM', 'MAIL', 'MODE__'].join('_');
-const GMAIL_KEYS = ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN'];
-const PDF_KEYS = ['CF_BROWSER_TOKEN', 'CF_ACCOUNT_ID'];
-// Google 비밀값 모양 — 새로고침 토큰은 '1//', 클라이언트 비밀은 'GOCSPX-' 로 시작한다.
-// Cloudflare 토큰 모양 — 2026 새 형식은 'cfut_'(사용자) · 'cfat_'(계정) · 'cfk_'(전역 키) + 40자 + 검사값(예전 40자 토큰은 모양으로 가릴 수 없다).
-// 그리고 비밀값 이름에 값이 붙은 모양(빌드가 .env 값을 객체로 박아 넣은 흔적)
-export const SECRET_RES = [
-  /\b1\/\/0[0-9A-Za-z_-]{20,}/,
-  /GOCSPX-[0-9A-Za-z_-]{10,}/,
-  /\bcf(?:ut|at|k)_[0-9A-Za-z_-]{40,}/,
-  /\b(?:GMAIL_CLIENT_ID|GMAIL_CLIENT_SECRET|GMAIL_REFRESH_TOKEN|CF_ACCOUNT_ID|CF_BROWSER_TOKEN|INQUIRY_NOTIFY_TO)["']?\s*:\s*["'`][^"'`\s]+["'`]/,
-];
+// 표식·주소·비밀값 이름·비밀값 모양은 src/lib/source-guard.js 에서 조립한다 — 이 파일 자체가 검사에 걸리지 않게(src 밖이지만 같은 규칙).
+//   접근 토큰 예비 주소(11-27 — 기본 주소가 응답하지 않을 때 쓴다)도 mail-send.ts 에만.
+//   Google 비밀값 모양 — 새로고침 토큰 '1//' · 클라이언트 비밀 'GOCSPX-'. Cloudflare 토큰 모양 — 'cfut_'·'cfat_'·'cfk_' + 40자 + 검사값
+//   (예전 40자 토큰은 모양으로 가릴 수 없다). 그리고 비밀값 이름에 값이 붙은 모양(빌드가 .env 값을 객체로 박아 넣은 흔적).
+const LIVE = MAIL_LIVE;
+const DEFINE = MAIL_DEFINE;
 // 메일 경로 파일 — 빌드 환경 변수 문자열을 두지 않는다
 const MAIL_PATH_FILES = ['lib/mail-send.ts', 'lib/doc-pdf.ts', 'lib/quote-ack-run.ts', 'lib/mail-mime.js', 'lib/quote-ack.js',
   'lib/mail-mode.js', 'pages/api/admin/quote-mail.ts', 'lib/staff-notify.js', 'lib/staff-notify-run.ts',
@@ -76,7 +69,7 @@ export function checkSource(srcDir) {
     for (const pp of PDF_PATHS) {
       if (text.includes(pp) && rel !== 'lib/doc-pdf.ts') errs.push(`src/${rel}: PDF 만들기 주소(${pp})는 src/lib/doc-pdf.ts 에만`);
     }
-    if (/\bbuildMime\b/.test(text) && rel !== 'lib/mail-send.ts' && rel !== 'lib/mail-mime.js') {
+    if (BUILD_MIME_RE.test(text) && rel !== 'lib/mail-send.ts' && rel !== 'lib/mail-mime.js') {
       errs.push(`src/${rel}: 메일 원문(buildMime)은 src/lib/mail-send.ts 에서만 만든다 — 발송 통로는 하나`);
     }
     if (MAIL_PATH_FILES.includes(rel) && text.includes(IMPORT_META_ENV)) {

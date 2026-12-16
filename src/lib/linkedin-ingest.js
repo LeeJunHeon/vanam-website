@@ -1,0 +1,514 @@
+// LinkedIn 회사 페이지 글 → 블로그 JSON 자동 게시 — 순수 함수 모음(네트워크·비밀값·D1 없음).
+//
+// 흐름(실제 호출은 src/pages/api/linkedin/ingest.ts):
+//   Make(외부 자동화)가 매일 09:30 KST 에 회사 페이지 최근 글을 묶어 POST /api/linkedin/ingest 로 보낸다.
+//   → 글 객체 정규화(normalizePost) → 처리 대상 판정(eligibility) → 기준 시각(CUTOFF_MS) → 기존 글·D1 중복 판정(isDuplicate)
+//   → LinkedIn 공개 임베드로 대조(classifyEmbedCheck) → Workers AI 번역·제목(buildAiRequest · parseAiJson · numbersMatch)
+//   → 블로그 JSON 조립(buildPostDraft) → 스키마(blog-schema.js)·금지 문자열(source-guard.js) 검사 → GitHub 한 커밋.
+//
+// ⚠ .js 이고 순수 모듈만 import 한다 — node 테스트(scripts/test-linkedin-ingest.mjs)와 Worker 가 같은 함수를 쓴다.
+// ⚠ Workers Free 의 요청당 CPU 10ms — 여기 함수는 모두 글 몇 건·문자열 몇 KB 단위라 가볍다(정규식 한 번씩).
+import { linkedInUrnOf, EMBED_REPOST_HEIGHT } from './linkedin-embed.js';
+import { blogMetaDescription, MIN_DESC } from './blog-meta.js';
+
+// ── 상수 ─────────────────────────────────────────────────────────────────
+/** 반암(VanaM Inc.) LinkedIn 회사 페이지. 이 작성자의 글만 게시한다. */
+export const ORG_URN = 'urn:li:organization:104792234';
+/**
+ * 기준 시각 — 이 시각 이후에 작성된 글만 처리한다(번호 >> 22 = 작성 시각 ms).
+ *   2026-05-13T09:48:46+09:00 은 기존 마지막 글 selectusa-summit-2026-thank-you(urn:li:activity:7460128869891608576,
+ *   작성 2026-05-13T09:48:45.074+09:00) 바로 뒤다. 그 전 글은 사람이 이미 블로그에 옮겼거나 일부러 뺀 글이라 다시 만들지 않는다.
+ */
+export const CUTOFF_MS = Date.parse('2026-05-13T09:48:46+09:00');
+/** 같은 글의 다른 URN(share ↔ activity ↔ ugcPost)은 번호가 달라도 작성 시각이 거의 같다 — ±3초 안이면 같은 글로 본다. */
+export const DUP_WINDOW_MS = 3000;
+/** 한 요청에 새로 처리할 최대 글 수(오래된 글부터). 나머지는 pending 으로 응답하고 다음 요청 때 이어서 처리한다. */
+export const MAX_PER_REQUEST = 3;
+/** 한 글의 시도가 이 횟수에 이르면 failed 로 바꾸고 자동 재시도를 멈춘다. */
+export const MAX_ATTEMPTS = 3;
+/** 요청 본문 최대 길이(글자). */
+export const BODY_LIMIT = 200_000;
+/** 비밀값 LINKEDIN_INGEST_KEY 최소 길이 — 이보다 짧으면 기능을 끈다(503). 생성: openssl rand -hex 32 (64자) */
+export const MIN_INGEST_KEY_LEN = 32;
+/**
+ * Workers AI 모델 — 한 곳에서만 바꾼다.
+ *   gpt-oss-120b: Workers Free 포함(계정 전체 하루 10,000 뉴런 무료 · ERP 챗봇과 공유) · $0.35/M 입력 · $0.75/M 출력 토큰
+ *   (≈ 입력 31,800 · 출력 68,200 뉴런/백만 토큰). 글 1건 ≈ 입력 2천 + 출력 2천 토큰 ≈ 200 뉴런.
+ *   바인딩은 Responses API 형식(instructions·input·reasoning)을 받는다. 대안: '@cf/google/gemma-4-26b-a4b-it'(messages 형식).
+ */
+export const AI_MODEL = '@cf/openai/gpt-oss-120b';
+/** 사이트 주소(알림 문구의 한국어 페이지 링크). */
+export const SITE = 'https://vanam.co.kr';
+
+// ── 비밀값 비교 ─────────────────────────────────────────────────────────
+/**
+ * 상수 시간 문자열 비교 — 길이가 달라도 긴 쪽 길이만큼 끝까지 돈다(어디서 틀렸는지 시간으로 새지 않게).
+ * @param {unknown} a @param {unknown} b
+ */
+export function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const enc = new TextEncoder();
+  const x = enc.encode(a), y = enc.encode(b);
+  const n = Math.max(x.length, y.length);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < n; i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+/** 비밀값 정리(대시보드 입력칸의 개행·따옴표) — 값은 돌려만 주고 어디에도 남기지 않는다. @param {unknown} raw */
+export const cleanSecret = (raw) => (typeof raw === 'string' ? raw.trim().replace(/^["']|["']$/g, '') : '');
+
+// ── 요청 본문 → 글 객체 ─────────────────────────────────────────────────
+/** {"posts":[...]} 또는 최상위 배열 → 배열. 아니면 null. @param {unknown} json */
+export function extractPosts(json) {
+  if (Array.isArray(json)) return json;
+  if (json && typeof json === 'object' && Array.isArray(/** @type {any} */ (json).posts)) return /** @type {any} */ (json).posts;
+  return null;
+}
+
+/** 키 이름 정리 — 대소문자·공백·기호를 무시한다("Post ID" = "postId" = "post_id"). @param {string} k */
+const normKey = (k) => k.toLowerCase().replace(/[^a-z0-9]/g, '');
+// LinkedIn Posts API 키와 Make 표시 이름을 모두 받는다. 모르는 키는 무시한다.
+const ALIASES = {
+  urn: ['id', 'postid'],
+  author: ['author', 'authorid'],
+  commentary: ['commentary', 'posttext'],
+  visibility: ['visibility'],
+  lifecycleState: ['lifecyclestate'],
+  publishedAt: ['publishedat'],
+  reshareContext: ['resharecontext'],
+};
+
+/**
+ * Make·LinkedIn 글 객체 → 정규화된 글(필드가 없으면 빈 값). 객체가 아니면 null.
+ * @param {unknown} raw
+ * @returns {null | { urn: string, author: string, commentary: string, visibility: string, lifecycleState: string, publishedAt: number | null, isReshare: boolean }}
+ */
+export function normalizePost(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  /** @type {Record<string, unknown>} */
+  const byKey = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const nk = normKey(k);
+    if (!(nk in byKey)) byKey[nk] = v;
+  }
+  /** @param {string[]} names */
+  const pick = (names) => { for (const n of names) if (n in byKey) return byKey[n]; return undefined; };
+  const str = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
+  const reshare = pick(ALIASES.reshareContext);
+  const pub = pick(ALIASES.publishedAt);
+  const commentary = pick(ALIASES.commentary);
+  return {
+    urn: str(pick(ALIASES.urn)),
+    author: str(pick(ALIASES.author)),
+    commentary: typeof commentary === 'string' ? commentary : '',
+    visibility: str(pick(ALIASES.visibility)).toUpperCase(),
+    lifecycleState: str(pick(ALIASES.lifecycleState)).toUpperCase(),
+    publishedAt: typeof pub === 'number' && Number.isFinite(pub) ? pub : typeof pub === 'string' && Number.isFinite(Date.parse(pub)) ? Date.parse(pub) : null,
+    isReshare: reshare != null && reshare !== '' && !(typeof reshare === 'object' && Object.keys(reshare).length === 0),
+  };
+}
+
+const URN_RE = /^urn:li:(share|ugcPost|activity):(\d{1,25})$/;
+
+/**
+ * 처리 대상인가 — 작성자 · 공개 · 게시됨 · URN 모양. 아니면 제외 사유.
+ * @param {ReturnType<typeof normalizePost>} p
+ * @returns {{ ok: true, kind: string, id: string } | { ok: false, reason: string }}
+ */
+export function eligibility(p) {
+  if (!p) return { ok: false, reason: 'not_object' };
+  const m = URN_RE.exec(p.urn);
+  if (!m) return { ok: false, reason: p.urn ? 'bad_id' : 'missing_id' };
+  if (p.author !== ORG_URN) return { ok: false, reason: p.author ? 'other_author' : 'missing_author' };
+  if (p.visibility !== 'PUBLIC') return { ok: false, reason: p.visibility ? 'not_public' : 'missing_visibility' };
+  if (p.lifecycleState !== 'PUBLISHED') return { ok: false, reason: p.lifecycleState ? 'not_published' : 'missing_lifecycle_state' };
+  return { ok: true, kind: m[1], id: m[2] };
+}
+
+// ── 번호 → 시각 ─────────────────────────────────────────────────────────
+/** LinkedIn 번호 → 작성 시각(ms, 앞 41비트). 숫자가 아니면 NaN. @param {string} id */
+export function urnTimeMs(id) {
+  if (!/^\d{1,25}$/.test(String(id))) return NaN;
+  return Number(BigInt(id) >> 22n);
+}
+/** ms → KST 날짜(YYYY-MM-DD). @param {number} ms */
+export const kstDateOf = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+/** 기준 시각 이후인가. @param {number} ms */
+export const isAfterCutoff = (ms) => Number.isFinite(ms) && ms >= CUTOFF_MS;
+
+/**
+ * 기존 블로그 목록(빌드 때 번들에 들어간 최소 목록: slug·title·title_ko·url·linkedinUrl) → 번호·시각 목록.
+ * @param {{ slug: string, title?: string, title_ko?: string, url?: string, linkedinUrl?: string }[]} rows
+ */
+export function indexFromRows(rows) {
+  const out = [];
+  for (const r of rows ?? []) {
+    const ids = new Set([linkedInUrnOf(r.url)?.id, linkedInUrnOf(r.linkedinUrl)?.id].filter(Boolean));
+    if (!ids.size) out.push({ slug: r.slug, id: null, ts: NaN, title: r.title ?? '', title_ko: r.title_ko ?? '' });
+    for (const id of ids) out.push({ slug: r.slug, id, ts: urnTimeMs(/** @type {string} */ (id)), title: r.title ?? '', title_ko: r.title_ko ?? '' });
+  }
+  return out;
+}
+
+/**
+ * 이미 있는 글인가 — 같은 번호이거나 작성 시각이 ±3초 안.
+ * @param {{ id: string, ts: number }} post @param {{ id: string | null, ts: number }[]} known
+ * @returns {null | { id: string | null, ts: number }} 겹친 항목
+ */
+export function isDuplicate(post, known) {
+  for (const k of known) {
+    if (k.id && k.id === post.id) return k;
+    if (Number.isFinite(k.ts) && Number.isFinite(post.ts) && Math.abs(k.ts - post.ts) <= DUP_WINDOW_MS) return k;
+  }
+  return null;
+}
+
+// ── LinkedIn little text format → 본문 ───────────────────────────────────
+// 예약 문자 — 원문에서는 백슬래시로 이스케이프돼 온다(\# \( \) \[ \] …).
+const LT_ESC = /\\([\\|{}@[\]()<>#*_~])/g;
+const unesc = (s) => s.replace(LT_ESC, '$1');
+/**
+ * little text → 사람이 읽는 본문. 멘션 @[이름](urn:li:…) → 이름 · {hashtag|\#|태그} → #태그 · 백슬래시 이스케이프 풀기.
+ * 줄바꿈·이모지·해시태그는 유지한다(\r\n → \n · 3줄 이상 빈 줄은 2줄로 · 줄 끝 공백 제거).
+ * @param {unknown} s
+ */
+export function littleTextToPlain(s) {
+  if (typeof s !== 'string') return '';
+  return s
+    .replace(/\r\n?/g, '\n')
+    .replace(/\{hashtag\|\\?#\|((?:\\.|[^}\\])*)\}/g, (_m, tag) => `#${unesc(tag)}`)
+    .replace(/@\[((?:\\.|[^\]\\])*)\]\(urn:li:[A-Za-z]+:[^)\s]+\)/g, (_m, name) => unesc(name))
+    .replace(LT_ESC, '$1')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// ── 원문 언어 ───────────────────────────────────────────────────────────
+/** 한글 비율로 원문 언어를 정한다 — 한글 / (한글 + 라틴 문자) ≥ 0.3 이면 'ko'. 해시태그·이름 영어가 섞여도 한국어 글로 잡힌다. @param {string} text */
+export function detectLang(text) {
+  const s = String(text ?? '');
+  const ko = (s.match(/[가-힣ㄱ-ㆎ]/g) ?? []).length;
+  const en = (s.match(/[A-Za-z]/g) ?? []).length;
+  return ko > 0 && ko / (ko + en) >= 0.3 ? 'ko' : 'en';
+}
+
+// ── 요약(excerpt) ───────────────────────────────────────────────────────
+/** 기존 53편의 규칙: 본문 첫 줄(** 제거) · 160자를 넘으면 160자에서 자르고 "…". @param {string} body */
+export function excerptOf(body) {
+  const line = (body ?? '').split('\n').map((l) => l.trim()).find((l) => l) ?? '';
+  const s = line.replace(/\*\*/g, '');
+  return s.length > 160 ? `${s.slice(0, 160).trimEnd()}…` : s;
+}
+
+// ── 날짜 문구 ───────────────────────────────────────────────────────────
+const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** 'YYYY-MM-DD' → { en: 'December 16, 2026', ko: '2026년 12월 16일', enMonth: 'December 2026', koMonth: '2026년 12월' } @param {string} ymd */
+export function dateWords(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return { en: `${MONTHS_EN[m - 1]} ${d}, ${y}`, ko: `${y}년 ${m}월 ${d}일`, enMonth: `${MONTHS_EN[m - 1]} ${y}`, koMonth: `${y}년 ${m}월` };
+}
+
+// ── 검색 설명 60자 보강 ─────────────────────────────────────────────────
+/**
+ * 상세 페이지 검색 설명(BlogPost.astro 와 같은 계산 — blog-meta.js)이 60자 이상이 되도록 excerpt 를 보강한다.
+ *   순서: 그대로 → 앞에 제목("제목 — 요약") → 끝에 날짜("(LinkedIn, December 16, 2026)" / "(LinkedIn, 2026년 12월 16일)")
+ *   → 그래도 짧으면 고정 문장 한 줄(반암 LinkedIn 소식). 실패하면 ok:false.
+ * @param {{ title: string, excerpt: string, body: string, isKo: boolean, date: string }} p
+ * @returns {{ ok: boolean, excerpt: string, steps: string[], length: number }}
+ */
+export function ensureMetaDescription({ title, excerpt, body, isKo, date }) {
+  const len = (ex) => blogMetaDescription({ title, excerpt: ex, bodyMd: body, isKo }).length;
+  const steps = [];
+  let ex = excerpt;
+  if (len(ex) >= MIN_DESC) return { ok: true, excerpt: ex, steps, length: len(ex) };
+  ex = ex && !ex.toLowerCase().startsWith(title.toLowerCase()) ? `${title} — ${ex}` : (ex || title);
+  steps.push('title');
+  if (len(ex) >= MIN_DESC) return { ok: true, excerpt: ex, steps, length: len(ex) };
+  const w = dateWords(date);
+  ex = `${ex} ${isKo ? `(LinkedIn, ${w.ko})` : `(LinkedIn, ${w.en})`}`;
+  steps.push('date');
+  if (len(ex) >= MIN_DESC) return { ok: true, excerpt: ex, steps, length: len(ex) };
+  ex = `${ex} ${isKo ? 'VanaM Inc.의 LinkedIn 소식입니다.' : 'An update from VanaM Inc. on LinkedIn.'}`;
+  steps.push('sentence');
+  return { ok: len(ex) >= MIN_DESC, excerpt: ex, steps, length: len(ex) };
+}
+
+// ── 숫자 검사(번역) ─────────────────────────────────────────────────────
+const MONTH_RE = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gi;
+const MONTH_IDX = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+/** 숫자 묶음(천 단위 쉼표 제거 · 정수는 앞자리 0 제거). @param {string} text */
+export function numberTokens(text) {
+  const out = new Set();
+  for (const m of String(text ?? '').matchAll(/\d+(?:[.,:]\d+)*/g)) {
+    let t = m[0].replace(/,(?=\d{3}(?!\d))/g, '');
+    if (/^\d+$/.test(t)) t = String(Number(t));
+    out.add(t);
+  }
+  return out;
+}
+const monthNumsByName = (s) => new Set([...String(s).matchAll(MONTH_RE)].map((m) => MONTH_IDX[/** @type {keyof typeof MONTH_IDX} */ (m[1].slice(0, 3).toLowerCase())]));
+const monthNumsByKo = (s) => new Set([...String(s).matchAll(/(\d{1,2})\s*월/g)].map((m) => Number(m[1])));
+/**
+ * 원문과 번역문의 숫자 묶음이 같은가. 월 이름 ↔ 숫자(September ↔ 9월)는 허용한다.
+ * @param {string} src @param {string} tgt
+ * @returns {{ ok: boolean, missing: string[], extra: string[] }}
+ */
+export function numbersMatch(src, tgt) {
+  const a = numberTokens(src), b = numberTokens(tgt);
+  const byName = new Set([...monthNumsByName(src), ...monthNumsByName(tgt)]);
+  const byKo = new Set([...monthNumsByKo(src), ...monthNumsByKo(tgt)]);
+  const excused = (t) => /^\d+$/.test(t) && byName.has(Number(t)) && byKo.has(Number(t));
+  const missing = [...a].filter((t) => !b.has(t) && !excused(t));
+  const extra = [...b].filter((t) => !a.has(t) && !excused(t));
+  return { ok: !missing.length && !extra.length, missing, extra };
+}
+
+// ── 제목·slug ──────────────────────────────────────────────────────────
+/** AI 제목 정리 — 따옴표·해시태그·줄바꿈 제거, 공백 정리, 100자 제한. @param {unknown} t */
+export function cleanTitle(t) {
+  if (typeof t !== 'string') return '';
+  return t
+    // 꺾쇠·제어 문자는 뺀다 — 제목은 JSON-LD <script> 안에도 들어간다(BlogPost·News). 출력 쪽도 이스케이프하지만 이중으로 막는다.
+    .replace(/[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u2028\u2029]/g, '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/^[\s"'“”‘’「」『』]+|[\s"'“”‘’「」『』]+$/g, '')
+    .replace(/\s#\S+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100)
+    .trim();
+}
+
+/**
+ * 기존 제목과 겹치지 않게(대소문자 무시) — 겹치면 " — December 2026" / " — 2026년 12월", 그래도 겹치면 " (2)"…
+ * @param {string} title @param {Set<string>} takenLower 소문자 제목 집합 @param {string} suffix
+ */
+export function uniqueTitle(title, takenLower, suffix) {
+  if (!takenLower.has(title.toLowerCase())) return title;
+  const base = `${title} — ${suffix}`;
+  if (!takenLower.has(base.toLowerCase())) return base;
+  for (let i = 2; i < 100; i++) { const t = `${base} (${i})`; if (!takenLower.has(t.toLowerCase())) return t; }
+  return `${base} (${Date.now()})`;
+}
+
+const SLUG_PAD = ['vanam', 'linkedin', 'update'];
+/** 영문 제목 → slug 바탕(영문 소문자·숫자·하이픈, 3~6단어). @param {string} title */
+export function slugBase(title) {
+  const words = String(title ?? '')
+    .normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[’']/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 6);
+  for (const w of SLUG_PAD) { if (words.length >= 3) break; if (!words.includes(w)) words.push(w); }
+  return words.join('-');
+}
+/** 겹치면 -2, -3 … @param {string} base @param {Set<string>} taken */
+export function uniqueSlug(base, taken) {
+  if (!taken.has(base)) return base;
+  for (let i = 2; i < 1000; i++) if (!taken.has(`${base}-${i}`)) return `${base}-${i}`;
+  return `${base}-${Date.now()}`;
+}
+export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+){2,6}$/;
+
+// ── 리포스트 표준 문장 ─────────────────────────────────────────────────
+export const REPOST_BODY = {
+  en: 'VanaM Inc. shared this post on LinkedIn.\n\nThe original post is embedded below — head to LinkedIn for the full update.',
+  ko: 'VanaM Inc.가 LinkedIn에 이 게시물을 공유했습니다.\n\n원본 게시물은 아래에 임베드되어 있습니다. 전문은 LinkedIn에서 확인하실 수 있습니다.',
+};
+/** 원문이 빈 리포스트의 제목 — AI 를 부르지 않는다. @param {string} ymd */
+export const repostTitles = (ymd) => { const w = dateWords(ymd); return { en: `Shared on LinkedIn — ${w.en}`, ko: `LinkedIn 공유 — ${w.ko}` }; };
+
+// ── Workers AI ──────────────────────────────────────────────────────────
+// 기존 body_ko 의 문체 표본(저장소의 selectusa-summit-2026-thank-you) — 존댓말(합니다체), 고유명사는 원문 표기.
+const STYLE_SAMPLE = {
+  en: 'Thank you SelectUSA, thank you to the judges of Open Tech 1 Session and the Finals, and thank you to everyone who has believed in us!\n\nVanaM Team is only getting started!',
+  ko: 'SelectUSA에 감사드리고, 오픈테크 1 세션과 결승의 심사위원 여러분께 감사드리며, 저희를 믿고 응원해주신 모든 분들께 감사드립니다!\n\nVanaM 팀은 이제 시작입니다!',
+};
+
+/**
+ * AI 요청(Responses 형식 — gpt-oss). 번역 1건 + 영/한 제목을 한 번에 받는다(요청당 AI 호출 수를 줄인다).
+ * @param {{ source: string, srcLang: 'en' | 'ko', examples: { title: string, title_ko: string }[], retryNote?: string }} p
+ */
+export function buildAiRequest({ source, srcLang, examples, retryNote }) {
+  const dir = srcLang === 'ko' ? 'Korean → English' : 'English → Korean';
+  const ex = examples.slice(0, 8).map((e) => `- EN: ${e.title} | KO: ${e.title_ko}`).join('\n');
+  const instructions = [
+    'You turn a LinkedIn post by VanaM Inc. (a thin-film semiconductor company) into a bilingual blog entry.',
+    `1) Translate the post (${dir}). Be faithful: add nothing, omit nothing, keep the paragraph and line-break structure.`,
+    '   Keep EXACTLY as written: every number, date, booth number, proper noun (company, event, person, product names), URL, hashtag (#...) and emoji.',
+    '   Korean must use the polite formal style (합니다체, e.g. "~습니다", "~드립니다") like this sample:',
+    `   EN: ${STYLE_SAMPLE.en.replace(/\n/g, ' ')}`,
+    `   KO: ${STYLE_SAMPLE.ko.replace(/\n/g, ' ')}`,
+    '2) Write a short headline in English (Title Case, 3–8 words) and in Korean (short noun phrase) in the style of these existing titles.',
+    '   No emoji, no hashtags, no quotes, no trailing period.',
+    ex,
+    retryNote ? `NOTE: ${retryNote}` : '',
+    'Answer with ONLY a JSON object: {"title_en": "...", "title_ko": "...", "translation": "..."}',
+  ].filter(Boolean).join('\n');
+  return { instructions, input: source, reasoning: { effort: 'low' } };
+}
+
+/**
+ * AI 응답 → 글자. Responses 형식(output[].content[].text · output_text) · chat 형식(choices[0].message.content) ·
+ * 예전 형식(response) 모두 받는다.
+ * @param {unknown} r
+ */
+export function extractAiText(r) {
+  if (typeof r === 'string') return r;
+  if (!r || typeof r !== 'object') return '';
+  const o = /** @type {any} */ (r);
+  if (typeof o.output_text === 'string' && o.output_text) return o.output_text;
+  if (Array.isArray(o.output)) {
+    const parts = [];
+    for (const item of o.output) {
+      if (item?.type && item.type !== 'message') continue; // reasoning 등은 건너뛴다
+      for (const c of Array.isArray(item?.content) ? item.content : []) if (typeof c?.text === 'string') parts.push(c.text);
+    }
+    if (parts.length) return parts.join('');
+  }
+  const ch = o.choices?.[0]?.message?.content;
+  if (typeof ch === 'string') return ch;
+  if (typeof o.response === 'string') return o.response;
+  if (o.response && typeof o.response === 'object') return JSON.stringify(o.response);
+  return '';
+}
+
+/**
+ * AI 글자 → JSON 객체(코드펜스·앞뒤 설명에 견딘다). 못 읽으면 null.
+ * @param {string} text
+ */
+export function parseAiJson(text) {
+  if (typeof text !== 'string' || !text) return null;
+  let s = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if (a < 0 || b <= a) return null;
+  s = s.slice(a, b + 1);
+  try {
+    const v = JSON.parse(s);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch { return null; }
+}
+
+/**
+ * AI 오류에서 로그·D1 에 남길 짧은 코드만 꺼낸다(Workers AI 오류 번호 4자리 · 없으면 오류 이름). 오류 문구 전체는 남기지 않는다.
+ * @param {unknown} e
+ */
+export function aiErrorCode(e) {
+  const m = String(/** @type {any} */ (e)?.message ?? '');
+  const code = /\b(\d{4})\b/.exec(m)?.[1];
+  if (code) return code;
+  const name = /** @type {any} */ (e)?.name;
+  return typeof name === 'string' && /^[A-Za-z]{1,40}$/.test(name) ? name : 'Error';
+}
+
+/** AI 오류가 무료 한도 초과인가(계정 전체 하루 10,000 뉴런). @param {unknown} e */
+export function isAiQuotaError(e) {
+  const m = String(/** @type {any} */ (e)?.message ?? e ?? '');
+  // 무료 일일 한도(오류 코드 4006 · "daily free allocation … neurons")만 — 'max tokens exceeded' 같은 다른 초과는 일반 오류(시도 횟수를 센다)
+  return /\b4006\b|daily free allocation|free allocation of [\d,]+ neurons/i.test(m);
+}
+
+// ── LinkedIn 대조 ──────────────────────────────────────────────────────
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '’', lsquo: '‘', ldquo: '“', rdquo: '”', hellip: '…', mdash: '—', ndash: '–', middot: '·' };
+/** HTML 엔티티 풀기(숫자·자주 쓰는 이름). @param {string} s */
+export const decodeEntities = (s) =>
+  s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+    if (e[0] === '#') { const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1)); try { return String.fromCodePoint(n); } catch { return m; } }
+    return ENT[/** @type {keyof typeof ENT} */ (e.toLowerCase())] ?? m;
+  });
+/**
+ * 대조용 정리 — 태그 제거 · 엔티티 풀기 · LinkedIn 이 해시태그 앞에 붙이는 "hashtag" 글자 제거 · 공백 전부 제거 · 소문자.
+ * 공백을 통째로 지우는 이유: 페이지는 줄바꿈을 <br>·태그로 나누고 본문은 \n 이라, 공백을 남기면 사이 공백 차이로 어긋난다.
+ * @param {string} s
+ */
+export function normalizeForMatch(s) {
+  return decodeEntities(String(s ?? '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ''))
+    .normalize('NFC')
+    .replace(/hashtag\s*#/gi, '#')
+    .replace(/[\s ​-‍﻿]+/g, '')
+    .toLowerCase();
+}
+/** 대조 대상 페이지 HTML 의 최대 길이 — 넘는 부분은 보지 않는다(CPU 10ms 안). */
+export const EMBED_CHECK_MAX_HTML = 1_000_000;
+/**
+ * LinkedIn 공개 임베드(https://www.linkedin.com/embed/feed/update/<urn>) 응답 → 대조 결과.
+ *   verified: 200 · "VanaM Inc." 와 본문 앞 40자(공백 정리 후)가 페이지에 있다 → 게시 진행
+ *   mismatch: 404/410 · 열렸는데 반암 글이 아니거나 본문이 다르다 → 게시하지 않고 pending + 알림
+ *   blocked:  999 · 로그인 화면 · 429/403 · 시간 초과·연결 오류 등 확인 불가 → 게시는 진행, 알림에 "LinkedIn 대조 불가"
+ * @param {{ status?: number, finalUrl?: string, html?: string, error?: string }} res
+ * @param {string} body 정규화한 원문(littleTextToPlain 결과 — 비면 작성자만 본다)
+ * @returns {{ result: 'verified' | 'mismatch' | 'blocked', reason: string }}
+ */
+export function classifyEmbedCheck(res, body) {
+  if (res.error) return { result: 'blocked', reason: res.error };
+  const st = Number(res.status);
+  if (/\/(?:authwall|login|checkpoint|signup|uas\/login)\b/i.test(res.finalUrl ?? '')) return { result: 'blocked', reason: 'login_redirect' };
+  if (st === 404 || st === 410) return { result: 'mismatch', reason: `http_${st}` };
+  if (st !== 200) return { result: 'blocked', reason: `http_${st || 'unknown'}` };
+  const html = String(res.html ?? '').slice(0, EMBED_CHECK_MAX_HTML);
+  const page = normalizeForMatch(html);
+  if (!page.includes('vanaminc.')) {
+    const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? '';
+    if (/sign\s*in|log\s*in|login|sign\s*up|join linkedin|로그인/i.test(title)) return { result: 'blocked', reason: 'login_page' };
+    return { result: 'mismatch', reason: 'not_vanam' };
+  }
+  const key = normalizeForMatch(body).slice(0, 40);
+  if (key && !page.includes(key)) return { result: 'mismatch', reason: 'body_differs' };
+  return { result: 'verified', reason: 'ok' };
+}
+
+// ── 블로그 JSON ────────────────────────────────────────────────────────
+/** 글 주소(원문·임베드 공통). @param {string} urn */
+export const postUrlOf = (urn) => `https://www.linkedin.com/feed/update/${urn}/`;
+/** 임베드 대조용 주소(collapsed 없이 — 본문 전체가 페이지에 실린다). @param {string} urn */
+export const embedCheckUrlOf = (urn) => `https://www.linkedin.com/embed/feed/update/${urn}`;
+
+/**
+ * 블로그 JSON 객체 — 기존 53편과 같은 키 순서(title, title_ko, url, category, body, body_ko, excerpt, excerpt_ko,
+ * date, published, order, linkedinUrl) · 리포스트만 embedHeight.
+ * @param {{ urn: string, ts: number, isReshare: boolean, title: string, title_ko: string, body: string, body_ko: string, excerpt: string, excerpt_ko: string }} p
+ */
+export function buildPostObject(p) {
+  const url = postUrlOf(p.urn);
+  /** @type {Record<string, unknown>} */
+  const o = {
+    title: p.title,
+    title_ko: p.title_ko,
+    url,
+    category: 'linkedin',
+    body: p.body,
+    body_ko: p.body_ko,
+    excerpt: p.excerpt,
+    excerpt_ko: p.excerpt_ko,
+    date: kstDateOf(p.ts),
+    published: true,
+    order: 0,
+    linkedinUrl: url,
+  };
+  if (p.isReshare) o.embedHeight = EMBED_REPOST_HEIGHT;
+  return o;
+}
+/** 파일 내용 — 기존 파일처럼 2칸 들여쓰기 · 끝 줄바꿈 없음. @param {Record<string, unknown>} o */
+export const serializePost = (o) => JSON.stringify(o, null, 2);
+
+/**
+ * 원문 + (번역·제목) → 언어별 필드. 한국어 원문이면 KO 칸에 원문, EN 칸에 번역.
+ * @param {{ srcLang: 'en' | 'ko', source: string, translation: string, titleEn: string, titleKo: string }} p
+ */
+export function placeByLanguage({ srcLang, source, translation, titleEn, titleKo }) {
+  return srcLang === 'ko'
+    ? { body: translation, body_ko: source, title: titleEn, title_ko: titleKo }
+    : { body: source, body_ko: translation, title: titleEn, title_ko: titleKo };
+}
+
+/** 알림용 한국어 페이지 주소. @param {string} slug */
+export const koPageUrl = (slug) => `${SITE}/ko/blog/${slug}/`;
+
+export { MIN_DESC };
