@@ -50,8 +50,8 @@ const ogImage = hero
 
 // LinkedIn 임베드 — linkedinUrl 이 있을 때만 iframe 을 렌더한다(주소 변환 규칙은 lib/linkedin-embed.js).
 //   ⚠ 공개 게시물만 렌더되며, 원본이 삭제되면 빈 iframe 이 남는다.
-//   높이: 화면 폭 600px(틀이 최대 폭 552px 에 닿는 폭) 이상은 embedHeight(없으면 680),
-//         그보다 좁으면 embedHeightMobile(없으면 715). 근거·실측은 lib/linkedin-embed.js.
+//   높이: 모든 글 고정값 — 화면 폭 816px(틀이 최대 폭 768px 에 닿는 폭) 이상은 721, 그보다 좁으면 715.
+//         긴 글은 iframe 안에서 스크롤된다. 특별한 글만 embedHeight·embedHeightMobile 로 손으로 덮는다. 근거·실측은 lib/linkedin-embed.js.
 const embedSrc = toLinkedInEmbed(d.linkedinUrl);
 const embedHeight = d.embedHeight ?? EMBED_DEFAULT_HEIGHT;
 const embedHeightMobile = d.embedHeightMobile ?? EMBED_DEFAULT_HEIGHT_MOBILE;
@@ -112,12 +112,13 @@ const t = {
 
     {bodyHtml && <div class="post-body mt-10 max-w-3xl" set:html={bodyHtml} />}
 
-    {/* 임베드 틀: 최대 552px(LinkedIn 카드 기본 폭) · 좁은 화면 100% · 본문 열과 같이 왼쪽 정렬.
+    {/* 임베드 틀: 최대 768px(본문 칸 .post-body 와 같은 max-w-3xl — 양끝이 본문 글줄과 나란하다) · 좁은 화면 100%.
         배경은 bg-plate(테마와 무관한 흰 판) — iframe 안은 다크 모드에서도 늘 흰 바탕이라,
         로딩 중·카드 둘레가 다크 회색으로 비치다 흰색으로 번쩍이지 않게 같은 흰색을 깐다. 테두리는 카드와 같은 ink/10.
-        높이: 사용자 정의 속성 두 개(--embed-h 모바일 · --embed-h-lg 데스크톱) + 600px 미디어 쿼리. height 속성은 CSS 가 없을 때의 대비값. */}
+        높이: 사용자 정의 속성 두 개(--embed-h 모바일 · --embed-h-lg 데스크톱) + 816px 미디어 쿼리. height 속성은 CSS 가 없을 때의 대비값.
+        overflow-hidden 은 둥근 모서리만 자른다 — iframe 은 자기 문서를 스스로 스크롤하므로 안쪽 스크롤에는 영향이 없다(scrolling 속성도 두지 않는다). */}
     {embedSrc && (
-      <div class="mt-10 w-full max-w-[552px] overflow-hidden rounded-2xl border border-ink/10 bg-plate">
+      <div class="mt-10 w-full max-w-3xl overflow-hidden rounded-2xl border border-ink/10 bg-plate">
         <iframe
           src={embedSrc}
           height={embedHeight}
@@ -127,7 +128,7 @@ const t = {
           loading="lazy"
           title={title}
           style={`--embed-h:${embedHeightMobile}px;--embed-h-lg:${embedHeight}px`}
-          class="block w-full h-(--embed-h) min-[600px]:h-(--embed-h-lg)"
+          class="block w-full h-(--embed-h) min-[816px]:h-(--embed-h-lg)"
         ></iframe>
       </div>
     )}

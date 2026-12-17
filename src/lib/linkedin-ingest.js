@@ -8,7 +8,7 @@
 //
 // ⚠ .js 이고 순수 모듈만 import 한다 — node 테스트(scripts/test-linkedin-ingest.mjs)와 Worker 가 같은 함수를 쓴다.
 // ⚠ Workers Free 의 요청당 CPU 10ms — 여기 함수는 모두 글 몇 건·문자열 몇 KB 단위라 가볍다(정규식 한 번씩).
-import { linkedInUrnOf, EMBED_REPOST_HEIGHT, EMBED_REPOST_HEIGHT_MOBILE } from './linkedin-embed.js';
+import { linkedInUrnOf } from './linkedin-embed.js';
 import { blogMetaDescription, MIN_DESC } from './blog-meta.js';
 
 // ── 상수 ─────────────────────────────────────────────────────────────────
@@ -472,8 +472,8 @@ export const embedCheckUrlOf = (urn) => `https://www.linkedin.com/embed/feed/upd
 
 /**
  * 블로그 JSON 객체 — 기존 53편과 같은 키 순서(title, title_ko, url, category, body, body_ko, excerpt, excerpt_ko,
- * date, published, order, linkedinUrl) · 리포스트만 embedHeight(데스크톱)·embedHeightMobile.
- * @param {{ urn: string, ts: number, isReshare: boolean, title: string, title_ko: string, body: string, body_ko: string, excerpt: string, excerpt_ko: string }} p
+ * date, published, order, linkedinUrl). 임베드 높이는 넣지 않는다(모든 글 고정값 — lib/linkedin-embed.js).
+ * @param {{ urn: string, ts: number, title: string, title_ko: string, body: string, body_ko: string, excerpt: string, excerpt_ko: string }} p
  */
 export function buildPostObject(p) {
   const url = postUrlOf(p.urn);
@@ -492,7 +492,6 @@ export function buildPostObject(p) {
     order: 0,
     linkedinUrl: url,
   };
-  if (p.isReshare) { o.embedHeight = EMBED_REPOST_HEIGHT; o.embedHeightMobile = EMBED_REPOST_HEIGHT_MOBILE; }
   return o;
 }
 /** 파일 내용 — 기존 파일처럼 2칸 들여쓰기 · 끝 줄바꿈 없음. @param {Record<string, unknown>} o */

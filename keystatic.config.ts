@@ -430,12 +430,12 @@ export default config({
         linkedinUrl: fields.text({ label: 'LinkedIn 게시물 URL (임베드)', description: 'LinkedIn 게시물 주소를 붙여넣으면 글 내용이 블로그에 그대로 표시됩니다. (공개 게시물만 · 아티클/뉴스레터는 안 됨)' }),
         embedHeight: fields.integer({
           label: '데스크톱 임베드 높이(px, 비우면 기본값)',
-          description: '화면 폭 600px 이상에서 쓰는 높이. 기본값 680. LinkedIn 임베드가 잘려 안에서 스크롤이 생길 때만 넣으세요. 300~2000. 리포스트(퍼간 글)는 보통 995.',
+          description: '화면 폭 816px 이상에서 쓰는 높이. 기본값 721(모든 글 공통 — 긴 글은 카드 안에서 스크롤됩니다). 특별히 조정할 글에만 넣으세요. 300~2000.',
           validation: { min: 300, max: 2000 },
         }),
         embedHeightMobile: fields.integer({
           label: '모바일 임베드 높이(px, 비우면 기본값)',
-          description: '화면 폭 600px 미만에서 쓰는 높이(360px 화면 기준). 기본값 715. 휴대폰에서 임베드 안에 스크롤이 생길 때만 넣으세요. 300~2400. 리포스트는 보통 729.',
+          description: '화면 폭 816px 미만에서 쓰는 높이. 기본값 715(모든 글 공통 — 긴 글은 카드 안에서 스크롤됩니다). 특별히 조정할 글에만 넣으세요. 300~2400.',
           validation: { min: 300, max: 2400 },
         }),
         excerpt: fields.text({ label: '요약 (영문)', multiline: true, description: '목록에 표시되는 짧은 소개' }),

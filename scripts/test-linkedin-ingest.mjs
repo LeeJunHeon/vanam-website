@@ -137,10 +137,9 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
 // 스키마(블로그 zod — content.config.ts 와 같은 모듈)
 {
   const ts = Date.parse('2026-12-15T16:00:00Z');
-  const obj = L.buildPostObject({ urn: 'urn:li:share:1', ts, isReshare: true, title: 'T', title_ko: '티', body: 'b', body_ko: '비', excerpt: 'e', excerpt_ko: '이' });
-  eq('JSON 키 순서(기존 글과 같음) + 리포스트 embedHeight·embedHeightMobile', Object.keys(obj), ['title', 'title_ko', 'url', 'category', 'body', 'body_ko', 'excerpt', 'excerpt_ko', 'date', 'published', 'order', 'linkedinUrl', 'embedHeight', 'embedHeightMobile']);
-  eq('JSON 값', [obj.url, obj.linkedinUrl, obj.date, obj.category, obj.published, obj.order, obj.embedHeight, obj.embedHeightMobile], ['https://www.linkedin.com/feed/update/urn:li:share:1/', 'https://www.linkedin.com/feed/update/urn:li:share:1/', '2026-12-16', 'linkedin', true, 0, 995, 729]);
-  eq('리포스트가 아니면 높이 필드 없음', Object.keys(L.buildPostObject({ urn: 'urn:li:share:1', ts, isReshare: false, title: 'T', title_ko: '티', body: 'b', body_ko: '비', excerpt: 'e', excerpt_ko: '이' })).filter((k) => k.startsWith('embed')), []);
+  const obj = L.buildPostObject({ urn: 'urn:li:share:1', ts, title: 'T', title_ko: '티', body: 'b', body_ko: '비', excerpt: 'e', excerpt_ko: '이' });
+  eq('JSON 키 순서(기존 글과 같음) · 임베드 높이 없음(모든 글 고정값)', Object.keys(obj), ['title', 'title_ko', 'url', 'category', 'body', 'body_ko', 'excerpt', 'excerpt_ko', 'date', 'published', 'order', 'linkedinUrl']);
+  eq('JSON 값', [obj.url, obj.linkedinUrl, obj.date, obj.category, obj.published, obj.order], ['https://www.linkedin.com/feed/update/urn:li:share:1/', 'https://www.linkedin.com/feed/update/urn:li:share:1/', '2026-12-16', 'linkedin', true, 0]);
   eq('스키마 통과', blogSchema.safeParse(obj).success, true);
   eq('스키마 거부(embedHeight 범위 · embedHeightMobile 범위 · 제목 없음 · url 형식)', [blogSchema.safeParse({ ...obj, embedHeight: 2001 }).success, blogSchema.safeParse({ ...obj, embedHeightMobile: 2401 }).success, blogSchema.safeParse({ ...obj, embedHeightMobile: 299 }).success, blogSchema.safeParse({ ...obj, embedHeightMobile: 700.5 }).success, blogSchema.safeParse({ ...obj, title: undefined }).success, blogSchema.safeParse({ ...obj, url: 'nope' }).success], [false, false, false, false, false, false]);
   eq('스키마: embedHeightMobile 2400 통과', blogSchema.safeParse({ ...obj, embedHeightMobile: 2400 }).success, true);
@@ -380,7 +379,7 @@ const aiGood = (title_en, title_ko, translation) => () => ({ output: [{ type: 'm
   eq('게시: 커밋 메시지 첫 줄 · 부모', [cm.message.split('\n')[0], cm.parents], ['blog(auto): LinkedIn 글 2건 자동 게시 — shared-on-linkedin-december-14-2026, thank-you-for-visiting-our-booth', ['head1']]);
   eq('게시: ref 갱신 force:false', r.state.ghCalls.find((c) => c.m === 'PATCH').b, { sha: 'commit1', force: false });
   const blob = JSON.parse(r.state.ghCalls.find((c) => c.path === '/git/blobs').b.content);
-  eq('게시: 리포스트 JSON(표준 문장 · 데스크톱 995/모바일 729 · 고정 제목)', [blob.body, blob.body_ko, blob.embedHeight, blob.embedHeightMobile, blob.title, blob.title_ko], [L.REPOST_BODY.en, L.REPOST_BODY.ko, 995, 729, 'Shared on LinkedIn — December 14, 2026', 'LinkedIn 공유 — 2026년 12월 14일']);
+  eq('게시: 리포스트 JSON(표준 문장 · 높이 필드 없음 · 고정 제목)', [blob.body, blob.body_ko, blob.embedHeight, blob.embedHeightMobile, blob.title, blob.title_ko], [L.REPOST_BODY.en, L.REPOST_BODY.ko, undefined, undefined, 'Shared on LinkedIn — December 14, 2026', 'LinkedIn 공유 — 2026년 12월 14일']);
   eq('게시: 리포스트는 AI 를 부르지 않는다(AI 1회)', r.state.aiCalls.length, 1);
   eq('게시: D1 published 2건', [...d.rows.values()].map((x) => [x.status, x.slug, x.commit_sha]).sort(), [['published', 'shared-on-linkedin-december-14-2026', 'commit1'], ['published', 'thank-you-for-visiting-our-booth', 'commit1']]);
   eq('게시: 알림 1건(linkedin 채널)', r.state.chats.map((c) => c.channel), ['linkedin']);

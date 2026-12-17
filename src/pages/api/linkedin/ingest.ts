@@ -59,7 +59,7 @@ export const ALL: APIRoute = async () => json({ ok: false, error: 'method_not_al
 
 type AiBinding = { run: (model: string, input: unknown) => Promise<unknown> };
 type Row = { urn: string; ts_ms: number; status: string; slug: string | null; title: string | null; title_ko: string | null; attempts: number; last_error: string | null };
-type Item = { urn: string; id: string; ts: number; commentary: string; isReshare: boolean };
+type Item = { urn: string; id: string; ts: number; commentary: string };
 type Ready = {
   item: Item; slug: string; path: string; content: string; obj: Record<string, unknown>;
   title: string; title_ko: string; check: string; needsReview: boolean;
@@ -153,7 +153,7 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
     if (row?.status === 'published' || row?.status === 'skipped') { summary.skippedExisting++; return; }
     if (row?.status === 'failed') { summary.errors.push({ urn: p.urn, reason: `failed_${row.attempts}_attempts` }); return; }
     if (isDuplicate(me, cands)) { summary.skippedExisting++; return; } // 같은 요청 안의 같은 글(다른 URN)
-    cands.push({ urn: p.urn, id: e.id, ts, commentary: p.commentary, isReshare: p.isReshare });
+    cands.push({ urn: p.urn, id: e.id, ts, commentary: p.commentary });
   });
   if (posts.length > MAX_POSTS_READ) summary.errors.push({ reason: `truncated_to_${MAX_POSTS_READ}` });
   cands.sort((a, b) => a.ts - b.ts);
@@ -263,7 +263,6 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
     try {
       const body = littleTextToPlain(it.commentary);
       const isEmpty = !body;
-      const isReshare = it.isReshare || isEmpty;
 
       // (a) LinkedIn 공개 임베드 대조
       const check = await embedCheck(it.urn, body, sub);
@@ -345,7 +344,7 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
 
       // (e) JSON → 스키마 → 금지 문자열
       const obj = buildPostObject({
-        urn: it.urn, ts: it.ts, isReshare, title, title_ko,
+        urn: it.urn, ts: it.ts, title, title_ko,
         body: fields.body, body_ko: fields.body_ko, excerpt: exEn.excerpt, excerpt_ko: exKo.excerpt,
       });
       if (!blogSchema.safeParse(obj).success) { await fail(it, 'schema_invalid', { final: true }); continue; }
