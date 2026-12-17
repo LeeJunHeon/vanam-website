@@ -67,7 +67,7 @@ export function splitSteps(chain) {
 
 /** 명령 → 사람이 읽는 검사 이름(node scripts/x.mjs → scripts/x.mjs). @param {string} cmd */
 export function stepLabel(cmd) {
-  const m = /^node\s+(\S+)/.exec(cmd);
+  const m = /^node\s+([^-\s]\S*)/.exec(cmd); // node -e … 처럼 첫 인자가 옵션이면 명령 전체
   return m ? m[1] : cmd;
 }
 

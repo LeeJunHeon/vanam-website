@@ -16,7 +16,6 @@ import { contentGuardViolations, WEBHOOK_HOST, CHAT_ON } from '../src/lib/source
 import { blogMetaDescription, blogPageTitle } from '../src/lib/blog-meta.js';
 import * as TM from '../src/lib/linkedin-tm.js';
 import { loadBlogFiles, splitBaseline, BASELINE_SLUGS } from './lib/blog-baseline.mjs';
-import { chatThreadKey } from '../src/lib/chat-thread.js';
 import { loadIngest, fakeD1, KEY, idAt, post, embedHtml, aiGood } from './lib/ingest-harness.mjs';
 
 let total = 0, failed = 0;
@@ -755,7 +754,7 @@ const { run } = await loadIngest({ blogRows, tmRows: TM_ROWS });
   ok('흐름(한국어 원문): 예시가 KO 원문 → EN 번역', kins.includes('[Example 1 — Korean original]') && kins.indexOf('[Example 1 — Korean original]') < kins.indexOf('[Example 1 — English translation]') && !kins.includes('English original'));
 }
 
-// 구글챗 스레드: 커밋한 실행의 알림은 그 커밋의 스레드 키로(빌드 결과 알림 scripts/ci-run.mjs 와 같은 키 — lib/chat-thread.js)
+// 구글챗: 모든 알림은 스레드 없이 일반 새 메시지로(2026-12-17 결정 — 빌드 결과 알림도 답장으로 묶지 않는다). 커밋한 실행도 스레드 키를 넘기지 않는다
 {
   const sha = 'abcdef0123456789abcdef0123456789abcdef01';
   const t = 'Thanks to all who joined our thin film session at SPIE 2027!';
@@ -765,10 +764,9 @@ const { run } = await loadIngest({ blogRows, tmRows: TM_ROWS });
     ai: aiGood('Thanks for Joining Our SPIE 2027 Session', 'SPIE 2027 세션 참석에 감사드립니다', 'SPIE 2027 박막 세션에 참석해 주신 모든 분께 감사드립니다!'),
     gh: (m, path) => (m === 'POST' && path === '/git/commits' ? { status: 201, body: { sha } } : null),
   });
-  eq('스레드: 게시 알림 = 커밋 스레드 키(vanam-commit-앞 12자)', [r.out.commit, r.state.chats.map((c) => c.threadKey)], [sha, ['vanam-commit-abcdef012345']]);
-  ok('스레드: 빌드 결과 알림과 같은 함수로 같은 키', chatThreadKey(sha) === 'vanam-commit-abcdef012345');
+  eq('스레드 없음: 커밋한 실행의 게시 알림도 tag·ref·channel 만(스레드 정보 없음)', [r.out.commit, r.state.chats.map((c) => Object.keys(c).sort())], [sha, [['channel', 'ref', 'tag', 'text']]]);
   const none = await run({ body: [], d: fakeD1([{ urn: 'urn:li:share:7538000000000000003', ts_ms: 1, status: 'published', slug: 'not-built-yet-x', updated_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }]) });
-  eq('스레드: 커밋 없는 실행의 알림은 스레드 없이(지금과 같은 요청)', none.state.chats.map((c) => c.threadKey ?? null), [null]);
+  eq('스레드 없음: 커밋 없는 실행의 알림(미반영)도', none.state.chats.map((c) => Object.keys(c).sort()), [['channel', 'ref', 'tag', 'text']]);
 }
 
 // 게시했는데 사이트에 반영되지 않은 글(조용한 실패 감지) — 2026-12-17 2dc5007: 빌드 실패로 게시 알림만 가고 사이트에 없었다

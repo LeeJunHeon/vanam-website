@@ -3,7 +3,7 @@
 //   ① 판정: main 의 Cloudflare 빌드 + 빌드 변수가 있을 때만(환경값 주입 — 실제로 main 빌드를 하지 않는다)
 //   ② 단계 나누기 · 오류 꼬리 글(줄 수·길이·색 코드·비밀값 지움)
 //   ③ 새 글 판정: 실패 알림(지난 배포에 없는 글) · 성공 알림(공개 기록 비교의 '새 주소' — 커밋 메시지와 무관)
-//   ④ 문구(성공·실패) · 스레드 키 · 요청 모양(본문 thread.threadKey · 주소 messageReplyOption, 기존 쿼리 그대로)
+//   ④ 문구(성공·실패) · 요청 모양: 스레드 정보 없음(본문은 text 하나 · 주소는 웹훅 그대로 — 답장으로 묶지 않는다)
 //   ⑤ 실행 규칙(가짜 프로세스): 순서 · 첫 실패에서 멈춤 · 종료 코드 그대로 · 알림 실패·예외가 결과를 바꾸지 않음 · 성공 알림 조건
 //   ⑥ 실제 프로세스: verify 가 package.json "verify:steps" 의 목록을 그대로 돌린다 · npm 의 && 와 같은 순서·중단·종료 코드 ·
 //      알림 켜진 환경에서 모의 웹훅(127.0.0.1)으로 1건 · 단계 명령은 웹훅 변수를 못 본다 · 로그에 값 없음
@@ -16,7 +16,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as N from './lib/ci-notify-lib.mjs';
 import { runPhase } from './lib/ci-run-core.mjs';
-import { chatThreadKey, chatRequest, REPLY_OPTION } from '../src/lib/chat-thread.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 let total = 0, failed = 0;
@@ -47,7 +46,7 @@ const HOOK = 'https://example.invalid/v1/spaces/AAA/messages?key=KEYVALUE123&tok
   eq('단계: && 로 나눔 · 따옴표 안 && 는 한 단계', N.splitSteps(`node a.mjs && node -e "x && y" && node b.mjs`), ['node a.mjs', 'node -e "x && y"', 'node b.mjs']);
   const errs = ['a || b', 'a ; b', 'a "x', 'a && && b', ''].map((c) => { try { N.splitSteps(c); return 'ok'; } catch { return 'err'; } });
   eq('단계: || · ; · 따옴표 짝 · 빈 단계 · 빈 값은 오류(다르게 나눠 돌리지 않게)', errs, ['err', 'err', 'err', 'err', 'err']);
-  eq('검사 이름', [N.stepLabel('node scripts/test-x.mjs --a'), N.stepLabel('astro build')], ['scripts/test-x.mjs', 'astro build']);
+  eq('검사 이름', [N.stepLabel('node scripts/test-x.mjs --a'), N.stepLabel('astro build'), N.stepLabel('node -e "x"')], ['scripts/test-x.mjs', 'astro build', 'node -e "x"']);
   const out = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n') + '\n\n';
   eq('꼬리: 마지막 20줄(빈 줄 제외)', N.errorTail(out).split('\n'), Array.from({ length: 20 }, (_, i) => `line ${i + 21}`));
   const long = N.errorTail('x'.repeat(5000));
@@ -106,10 +105,11 @@ const blog = [
   ok('실패 문구: 아주 긴 꼬리 글도 3,800자 안', N.failureMessage({ phase: 'verify', step: 'node x.mjs', code: 1, tail: 'y'.repeat(9000), unreflected: Array.from({ length: 30 }, (_, i) => ({ title: 't'.repeat(100) + i, url: 'https://vanam.co.kr/ko/blog/x/' })) }).length <= N.MESSAGE_MAX_CHARS);
   eq('성공 문구', N.successMessage({ posts: [{ title: '자동 A', url: 'https://vanam.co.kr/ko/blog/auto-a/' }, { title: 'Auto B', url: 'https://vanam.co.kr/ko/blog/auto-b/' }], sha: '845a4fe0000', subject: 'fix: x' }),
     '✅ 사이트 반영 완료 — 2건\n• 자동 A\n  https://vanam.co.kr/ko/blog/auto-a/\n• Auto B\n  https://vanam.co.kr/ko/blog/auto-b/\n커밋: 845a4fe fix: x');
-  eq('스레드 키: 커밋 해시 앞 12자 · 해시 아니면 없음', [chatThreadKey('ABCDEF0123456789abcdef'), chatThreadKey('commit1'), chatThreadKey(undefined)], ['vanam-commit-abcdef012345', null, null]);
-  const req = chatRequest(HOOK, 'hi', 'vanam-commit-abcdef012345');
-  eq('요청: 본문 thread.threadKey · 주소 뒤 messageReplyOption(기존 key·token 그대로)', [req.url, JSON.parse(req.body)], [`${HOOK}&messageReplyOption=${REPLY_OPTION}`, { text: 'hi', thread: { threadKey: 'vanam-commit-abcdef012345' } }]);
-  eq('요청: 스레드 키 없으면 지금과 같은 요청', chatRequest(HOOK, 'hi', null), { url: HOOK, body: '{"text":"hi"}' });
+  // 스레드 정보가 어디에도 없다 — 저장소의 알림 코드(Worker · 빌드)에 스레드 키·답장 옵션 글자가 없다
+  const files = ['src/lib/chat-send.ts', 'src/lib/chat-channel.js', 'src/pages/api/linkedin/ingest.ts', 'scripts/ci-run.mjs', 'scripts/lib/ci-run-core.mjs', 'scripts/lib/ci-notify-lib.mjs'];
+  const hits = files.filter((f) => /threadKey|messageReplyOption|REPLY_MESSAGE/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+  eq('스레드 없음: Worker·빌드 알림 코드에 threadKey · messageReplyOption 없음', hits, []);
+  ok('스레드 없음: Worker 전송 본문은 { text } 하나', /body: JSON\.stringify\(\{ text \}\)/.test(fs.readFileSync(path.join(ROOT, 'src/lib/chat-send.ts'), 'utf8')));
 }
 
 // ── ⑤ 실행 규칙(가짜) ──
@@ -141,7 +141,7 @@ function fakeDeps(o = {}) {
   f = fakeDeps({ codes: { s2: 2 }, leak: `${HOOK} KEYVALUE123` });
   r = await runPhase({ phase: 'verify', steps, env: MAIN, deps: f.deps });
   const p = f.calls.posts[0];
-  eq('main 실패: 멈춤 · 종료 코드 그대로 · 알림 1건(스레드 키 · 실패 문구 · 반영 안 된 글)', [f.calls.steps, r.code, f.calls.posts.length, p?.body.thread?.threadKey, p?.body.text.split('\n')[0], p?.body.text.includes('검사: s2 (종료 코드 2)'), p?.body.text.includes('자동 A'), r.notified], [['s1', 's2'], 2, 1, 'vanam-commit-abcdef012345', '❌ 사이트 빌드 실패', true, true, 'failure']);
+  eq('main 실패: 멈춤 · 종료 코드 그대로 · 알림 1건(스레드 없음 · 실패 문구 · 반영 안 된 글)', [f.calls.steps, r.code, f.calls.posts.length, [p?.url === HOOK, Object.keys(p?.body ?? {})], p?.body.text.split('\n')[0], p?.body.text.includes('검사: s2 (종료 코드 2)'), p?.body.text.includes('자동 A'), r.notified], [['s1', 's2'], 2, 1, [true, ['text']], '❌ 사이트 빌드 실패', true, true, 'failure']);
   ok('main 실패: 알림 본문·로그에 웹훅 값 없음', !/KEYVALUE|TOKENVALUE/.test(p?.body.text ?? '') && !f.calls.logs.some((l) => /KEYVALUE|TOKENVALUE|example\.invalid/.test(l)), p?.body.text);
   for (const [name, o] of [['웹훅 HTTP 500', { postResult: { ok: false, status: 500 } }], ['전송 예외', { postThrows: true }], ['지난 배포 기록 오류', { liveThrows: true }]]) {
     f = fakeDeps({ codes: { s1: 4 }, ...o }); r = await runPhase({ phase: 'deploy', steps, env: MAIN, deps: f.deps });
@@ -155,7 +155,7 @@ function fakeDeps(o = {}) {
   f = fakeDeps({ targets: withNew }); r = await runPhase({ phase: 'verify', steps, env: MAIN, deps: f.deps });
   eq('main 성공(verify 단계): 성공 알림은 배포 단계에서만', [r.code, f.calls.posts.length], [0, 0]);
   f = fakeDeps({ targets: withNew }); r = await runPhase({ phase: 'deploy', steps: ['wrangler deploy', 'node scripts/indexnow-submit.mjs'], env: MAIN, deps: f.deps });
-  eq('main 배포 성공 + 새 글 + 라이브 확인 → "✅ 사이트 반영 완료 — 1건"', [r.code, f.calls.posts.length, f.calls.posts[0]?.body.text.split('\n')[0], f.calls.posts[0]?.body.thread?.threadKey, r.notified], [0, 1, '✅ 사이트 반영 완료 — 1건', 'vanam-commit-abcdef012345', 'success']);
+  eq('main 배포 성공 + 새 글 + 라이브 확인 → "✅ 사이트 반영 완료 — 1건"', [r.code, f.calls.posts.length, f.calls.posts[0]?.body.text.split('\n')[0], [f.calls.posts[0]?.url === HOOK, Object.keys(f.calls.posts[0]?.body ?? {})], r.notified], [0, 1, '✅ 사이트 반영 완료 — 1건', [true, ['text']], 'success']);
   f = fakeDeps({ targets: withNew, live: false }); r = await runPhase({ phase: 'deploy', steps, env: MAIN, deps: f.deps });
   eq('main 배포 성공 + 새 글 + 라이브 확인 못함 → 알림 없음', [r.code, f.calls.posts.length], [0, 0]);
   f = fakeDeps({ targets: { mode: 'diff', urls: [], reasons: {} } }); r = await runPhase({ phase: 'deploy', steps, env: MAIN, deps: f.deps });
@@ -211,11 +211,11 @@ try {
   const r = await runCi('verify', env);
   server.close();
   eq('알림 켜짐: 종료 코드 그대로(7) · 단계는 웹훅 변수를 못 봄(9 아님) · 모의 웹훅 1건', [r.code, got.length], [7, 1]);
-  ok('알림 켜짐: 스레드 키 본문 · messageReplyOption · 실패 문구', got[0]?.body.thread?.threadKey === 'vanam-commit-abcdef012345' && got[0]?.url.endsWith(`&messageReplyOption=${REPLY_OPTION}`) && got[0]?.body.text.startsWith('❌ 사이트 빌드 실패\n단계: verify'), JSON.stringify(got[0]));
+  ok('알림 켜짐: 스레드 정보 없음(본문 키는 text 하나 · 주소는 웹훅 그대로) · 실패 문구', JSON.stringify(Object.keys(got[0]?.body ?? {})) === '["text"]' && got[0]?.url === hook.slice(hook.indexOf('/v1/')) && got[0]?.body.text.startsWith('❌ 사이트 빌드 실패\n단계: verify'), JSON.stringify(got[0]));
   ok('알림 켜짐: 알림 본문에서 값 지움 · 실행기 로그에 웹훅 주소·키 없음', !/SECRETKEY987|SECRETTOKEN654/.test(got[0]?.body.text ?? '') && !/SECRETTOKEN654|127\.0\.0\.1:\d+\/v1/.test(r.out.replace('SECRETKEY987 leaked?', '')), r.out);
 } finally {
   fs.rmSync(T, { recursive: true, force: true });
 }
 
 if (failed) { console.error(`\n빌드 결과 알림 테스트 실패 — ${failed}/${total}건.`); process.exit(1); }
-console.log(`✓ 빌드 결과 알림 — ${total}건 통과 (판정·단계·꼬리 글·새 글·문구·스레드 · 실행 규칙 · 실제 프로세스·모의 웹훅)`);
+console.log(`✓ 빌드 결과 알림 — ${total}건 통과 (판정·단계·꼬리 글·새 글·문구·스레드 없음 · 실행 규칙 · 실제 프로세스·모의 웹훅)`);

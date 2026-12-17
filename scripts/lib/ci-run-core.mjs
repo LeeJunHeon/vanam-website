@@ -3,8 +3,7 @@
 //
 // 실행 규칙(npm 의 "a && b && c" 와 같게): 목록 순서대로 하나씩 · 첫 실패에서 멈춤 · 그 종료 코드를 그대로 돌려준다
 //   (신호로 죽으면 1). 알림을 보내든 못 보내든 이 결과는 바뀌지 않는다.
-import { notifyDecision, cleanWebhook, webhookSecrets, envSecrets, CI_WEBHOOK_VAR, errorTail, failureMessage, successMessage, unreflectedPosts, newlyPublishedPosts } from './ci-notify-lib.mjs';
-import { chatThreadKey, chatRequest } from '../../src/lib/chat-thread.js';
+import { notifyDecision, cleanWebhook, webhookSecrets, envSecrets, scrubSecrets, CI_WEBHOOK_VAR, errorTail, failureMessage, successMessage, unreflectedPosts, newlyPublishedPosts } from './ci-notify-lib.mjs';
 
 /**
  * @typedef {{
@@ -39,8 +38,9 @@ export async function runPhase({ phase, steps, env, deps }) {
       notified = await safe(log, 'failure', async () => {
         const c = deps.commit();
         const live = await deps.liveRecord().catch(() => null);
-        const text = failureMessage({ phase, step, code: r.code, tail: errorTail(r.output, { secrets: [...webhookSecrets(webhook), ...envSecrets(env)] }), sha: c.sha, subject: c.subject, unreflected: unreflectedPosts(live, deps.blogFiles()) });
-        return (await send(deps, webhook, text, c.sha)) ? 'failure' : null;
+        const secrets = [...webhookSecrets(webhook), ...envSecrets(env)];
+        const text = failureMessage({ phase, step: scrubSecrets(step, secrets), code: r.code, tail: errorTail(r.output, { secrets }), sha: c.sha, subject: c.subject, unreflected: unreflectedPosts(live, deps.blogFiles()) });
+        return (await send(deps, webhook, text)) ? 'failure' : null;
       });
     }
     return { code, failed: { step, code: r.code }, notified };
@@ -55,7 +55,7 @@ export async function runPhase({ phase, steps, env, deps }) {
       if (!posts.length) { log('ci-run: 이번 배포에 새 블로그 글 없음 — 성공 알림 안 보냄'); return null; }
       if (!(await deps.waitLive())) { log(`ci-run: 라이브가 이번 빌드로 바뀐 것을 확인하지 못함 — 성공 알림 안 보냄(새 글 ${posts.length}건)`); return null; }
       const c = deps.commit();
-      return (await send(deps, webhook, successMessage({ posts, sha: c.sha, subject: c.subject }), c.sha)) ? 'success' : null;
+      return (await send(deps, webhook, successMessage({ posts, sha: c.sha, subject: c.subject }))) ? 'success' : null;
     });
   }
   return { code: 0, notified };
@@ -67,9 +67,9 @@ async function safe(log, what, fn) {
 }
 
 /** 보내기 — 결과(HTTP 상태·오류 이름)만 남긴다. 주소·본문은 남기지 않는다. */
-async function send(deps, webhook, text, sha) {
-  const req = chatRequest(webhook, text, chatThreadKey(sha));
-  const r = await deps.post(req.url, req.body).catch((e) => ({ ok: false, error: e?.name ?? 'Error' }));
+async function send(deps, webhook, text) {
+  // 스레드 없이 일반 새 메시지로(본문은 text 하나 · 주소는 웹훅 그대로) — 2026-12-17 결정: 답장으로 묶지 않는다
+  const r = await deps.post(webhook, JSON.stringify({ text })).catch((e) => ({ ok: false, error: e?.name ?? 'Error' }));
   deps.log(`ci-run: 구글챗 알림 ${r.ok ? '보냄' : '못 보냄'}${r.status ? ` (HTTP ${r.status})` : ''}${r.error ? ` (${r.error})` : ''}`);
   return r.ok;
 }
