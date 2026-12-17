@@ -1,0 +1,61 @@
+---
+// 인사이트(/news) 목록 카드 — 뉴스 목록과 블로그 목록이 같이 쓴다(둘의 디자인이 다시 어긋나지 않게 한 곳에 둔다).
+//
+// 기준은 뉴스 카드다: v-card p-6 · 위쪽 정렬(items-start gap-5) · 40px 아이콘 칸 · 제목 text-base font-medium leading-relaxed ·
+//   둘째 줄 mt-1.5 text-xs · 화살표 h-5 w-5 · 카드마다 v-reveal(BaseLayout 공통 등장 규칙).
+// 카드마다 다른 것만 prop·슬롯으로 받는다:
+//   · icon 슬롯 + iconClass — 칸 안의 내용과 칸의 색(뉴스: 액센트 칸 · 블로그: 중립 칸 bg-canvas — LinkedIn 로고 브랜드 정책)
+//   · title 슬롯 · meta 슬롯(둘째 줄) · srNote(화살표 뒤 화면 낭독기용 문구 — 예: 새 창에서 열림)
+//   · arrow — 'external'(↗ 새 탭 원문) | 'internal'(→ 상세 페이지) | null(링크 없음)
+//   · 태그 — 뉴스는 <a> 안 span 들, 블로그는 제목이 h2 라 감싸는 칸을 div 로(h2 는 span 안에 둘 수 없다)
+// ⚠ 뉴스 카드의 출력 HTML 이 이 컴포넌트를 쓰기 전과 같아야 한다 — class 문자열·속성 순서를 바꾸지 말 것.
+//   템플릿의 {' '} 는 수정 전 출력과 공백까지 같게 맞춘 것이다(동적 태그 <Tag>·<Box> 는 자식 앞뒤 공백을 지운다).
+//   </Tag> 뒤에 줄을 더 두지 말 것 — 카드 사이에 공백이 생겨 출력이 달라진다.
+interface Props {
+  href?: string;
+  target?: string;
+  rel?: string;
+  /** 카드 맨 앞에 붙일 class(예: 필터 스크립트가 찾는 blog-card) */
+  class?: string;
+  /** 아이콘 칸의 색·테두리(크기·모양은 공통) */
+  iconClass: string;
+  /** 아이콘 칸을 화면 낭독기에서 숨길지 — 썸네일 alt 가 있는 블로그는 false */
+  iconHidden?: boolean;
+  /** 아이콘 칸·글 칸 태그 */
+  boxTag?: 'span' | 'div';
+  titleTag?: 'span' | 'h2';
+  metaTag?: 'span' | 'p';
+  /** 글 칸 class — 둘째 줄 말줄임이 있으면 min-w-0 이 필요하다 */
+  textClass?: string;
+  /** 둘째 줄을 그릴지 */
+  meta?: boolean;
+  /** 둘째 줄 한 줄 말줄임(블로그 요약) */
+  metaClamp?: boolean;
+  arrow?: 'external' | 'internal' | null;
+  /** 화살표 뒤 화면 낭독기용 문구(sr-only) */
+  srNote?: string;
+  [attr: `data-${string}`]: string | undefined;
+}
+const {
+  href, target, rel, class: extra, iconClass, iconHidden = true,
+  boxTag: Box = 'span', titleTag: Title = 'span', metaTag: Meta = 'span',
+  textClass = 'flex-1', meta = true, metaClamp = false, arrow = 'external', srNote, ...rest
+} = Astro.props;
+const Tag = href ? 'a' : 'div';
+const cardClass = [extra, 'v-reveal group flex items-start gap-5 v-card p-6 transition hover:border-accent/40 hover:bg-ink/[0.05]'].filter(Boolean).join(' ');
+---
+<Tag href={href} target={target} rel={rel} {...rest} class={cardClass}>
+  <Box class={`mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl ${iconClass}`} aria-hidden={iconHidden ? 'true' : undefined}>
+    <slot name="icon" />
+  </Box>
+  <Box class={textClass}>
+    <Title class="block text-base font-medium leading-relaxed text-ink/85 group-hover:text-ink"><slot name="title" /></Title>
+    {meta && (
+      <Meta class={`mt-1.5 ${metaClamp ? 'line-clamp-1' : 'block'} text-xs text-ink/45`}>
+        <slot name="meta" />
+      </Meta>
+    )}{' '}
+  </Box>
+  {arrow && (
+    <svg class="mt-1 h-5 w-5 shrink-0 text-ink/30 transition group-hover:text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{arrow === 'internal' ? <path d="M5 12h14M13 6l6 6-6 6" /> : <path d="M7 17 17 7M7 7h10v10"/>}</svg>
+  )}{' '}{srNote && <span class="sr-only">{srNote}</span>}{srNote && ' '}</Tag>
