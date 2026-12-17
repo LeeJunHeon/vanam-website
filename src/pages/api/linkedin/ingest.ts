@@ -18,7 +18,7 @@
 //   대상: 작성자 = 반암 회사 페이지 · PUBLIC · PUBLISHED · id 가 urn:li:(share|ugcPost|activity):번호 · 기준 시각 이후.
 //   중복: 기존 블로그 글(빌드 때 번들에 넣은 최소 목록)의 번호와 같거나 작성 시각 ±3초 · D1 에 published.
 //   한 요청 최대 3건(오래된 글부터) — 나머지는 pending 으로 응답하고 다음 요청 때 이어서.
-//   글마다: LinkedIn 공개 임베드 대조 → (원문이 있으면) Workers AI 번역·제목 → 숫자 검사(1회 재생성) → JSON → 스키마·금지 문자열.
+//   글마다: LinkedIn 공개 임베드 대조 → (원문이 있으면) Workers AI 번역·제목 → AI 특수 문자 정리 → 숫자·언어 검사(1회 재생성) → JSON → 스키마·금지 문자열.
 //   통과한 글은 GitHub 한 커밋으로 묶는다 → Cloudflare 가 다시 빌드해 몇 분 뒤 사이트에 반영된다.
 //
 // 두 번 게시 막기: 글마다 '처리 중'(processing) 표시 → 커밋 직전 slug 와 함께 '커밋 중'(committing) 표시 → 커밋 → published.
@@ -40,8 +40,8 @@ import { pathExists, commitFiles, type SubCounter } from '../../../lib/linkedin-
 import {
   MIN_INGEST_KEY_LEN, BODY_LIMIT, MAX_PER_REQUEST, MAX_ATTEMPTS, AI_MODEL, SLUG_RE, REPOST_BODY,
   timingSafeEqualStr, cleanSecret, extractPosts, normalizePost, eligibility, urnTimeMs, kstDateOf, isAfterCutoff,
-  indexFromRows, isDuplicate, littleTextToPlain, detectLang, excerptOf, dateWords, ensureMetaDescription,
-  numbersMatch, cleanTitle, uniqueTitle, slugBase, uniqueSlug, repostTitles, buildAiRequest, extractAiText, parseAiJson,
+  indexFromRows, isDuplicate, littleTextToPlain, srcLangOf, excerptOf, dateWords, ensureMetaDescription,
+  judgeTranslation, retryNoteFor, reviewReasonText, sanitizeAiText, cleanTitle, uniqueTitle, slugBase, uniqueSlug, repostTitles, buildAiRequest, extractAiText, parseAiJson,
   isAiQuotaError, aiErrorCode, classifyEmbedCheck, embedCheckUrlOf, buildPostObject, serializePost, placeByLanguage, koPageUrl, postUrlOf,
 } from '../../../lib/linkedin-ingest.js';
 
@@ -62,9 +62,9 @@ type Row = { urn: string; ts_ms: number; status: string; slug: string | null; ti
 type Item = { urn: string; id: string; ts: number; commentary: string };
 type Ready = {
   item: Item; slug: string; path: string; content: string; obj: Record<string, unknown>;
-  title: string; title_ko: string; check: string; needsReview: boolean;
+  title: string; title_ko: string; check: string; needsReview: boolean; reviewReason: string | null;
 };
-type Processed = { urn: string; slug: string | null; status: 'published' | 'dry_run' | 'pending' | 'failed'; title: string | null; title_ko: string | null; reason?: string };
+type Processed = { urn: string; slug: string | null; status: 'published' | 'dry_run' | 'pending' | 'failed'; title: string | null; title_ko: string | null; reason?: string; needsReview?: boolean; reviewReason?: string | null };
 
 function envStr(name: 'LINKEDIN_INGEST_KEY' | 'GITHUB_BLOG_TOKEN'): string {
   return cleanSecret((cfEnv as Record<string, unknown> | undefined)?.[name]);
@@ -111,7 +111,7 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
     pending: [] as { urn: string; reason: string }[],
     errors: [] as { urn?: string; reason: string }[],
     excluded: [] as { index: number; urn?: string; reason: string }[],
-    drafts: undefined as undefined | { path: string; json: Record<string, unknown>; check: string; needsReview: boolean }[],
+    drafts: undefined as undefined | { path: string; json: Record<string, unknown>; check: string; needsReview: boolean; reviewReason: string | null }[],
     commit: undefined as undefined | string,
     model: AI_MODEL,
     notified: [] as { ref: string; sent: boolean; reason: string }[],
@@ -273,18 +273,26 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
       const w = dateWords(date);
       let fields: { body: string; body_ko: string; title: string; title_ko: string };
       let needsReview = false;
+      let reviewReason: string | null = null;
       if (isEmpty) {
         const t = repostTitles(date);
         fields = { body: REPOST_BODY.en, body_ko: REPOST_BODY.ko, title: t.en, title_ko: t.ko };
       } else {
         if (!ai) { await fail(it, 'no_ai_binding', { count: false }); continue; }
-        const srcLang = detectLang(body) as 'en' | 'ko';
+        // 원문 언어는 해시태그·URL·이모지를 뺀 글로 정한다 — 언어 검사와 같은 기준(영어 해시태그가 많은 한국어 글도 한국어)
+        const srcLang = srcLangOf(body);
         // 첫 응답이 쓸 만하면(제목 있음) 붙잡아 둔다 — 재생성이 실패·깨져도 그걸로 '번역 확인 필요' 게시를 한다
-        let best: { titleEn: string; titleKo: string; translation: string } | null = null;
+        // 판정 = 숫자 일치 && 언어 검사(목표 언어로 번역됐는가 · 원문 그대로가 아닌가) — lib/linkedin-ingest.js judgeTranslation
+        type Cand = { titleEn: string; titleKo: string; translation: string; verdict: ReturnType<typeof judgeTranslation> };
+        let best: Cand | null = null;
+        type Issue = Parameters<typeof retryNoteFor>[0][number];
+        let lastReasons: Issue[] = [];
+        const allReasons = new Set<Issue>(); // 두 시도의 사유를 모두 모아 알림에 쓴다
         for (let attempt = 0; attempt < 2; attempt++) {
           const req = buildAiRequest({
             source: body, srcLang, examples,
-            retryNote: attempt ? 'Your previous translation changed or dropped some numbers. Copy every number exactly.' : undefined,
+            // 재생성 안내는 첫 시도의 실패 사유에 맞춘다(숫자 / 번역 안 됨)
+            retryNote: attempt ? retryNoteFor(lastReasons, srcLang === 'ko' ? 'en' : 'ko') : undefined,
           });
           let r: unknown;
           try {
@@ -292,25 +300,33 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
           } catch (e) {
             if (!best) throw e;
             if ((e as { quota?: boolean })?.quota) aiStopped = true;
+            allReasons.add('retry_error'); // 재생성이 돌지 못했다는 것을 알림에 남긴다(오류 코드는 runAi 가 로그에 남김)
             break;
           }
           const out = parseAiJson(extractAiText(r));
-          const cand = {
-            titleEn: cleanTitle(out?.title_en),
-            titleKo: cleanTitle(out?.title_ko),
-            translation: typeof out?.translation === 'string' ? out.translation.trim() : '',
+          // AI 가 새로 넣은 줄바꿈 방지 하이픈·특수 공백을 먼저 정리한다(원문에 있는 문자는 그대로) — 숫자·언어 검사·slug 보다 먼저
+          const translation = sanitizeAiText(typeof out?.translation === 'string' ? out.translation : '', body).trim();
+          const cand: Cand = {
+            titleEn: cleanTitle(sanitizeAiText(out?.title_en, body)),
+            titleKo: cleanTitle(sanitizeAiText(out?.title_ko, body)),
+            translation,
+            verdict: judgeTranslation(body, translation, srcLang),
           };
-          const good = !!cand.translation && numbersMatch(body, cand.translation).ok;
+          // 응답이 JSON 이 아니면 'broken'(재생성 안내도 그에 맞춘다) · 제목이 빠졌으면 'titles' 를 더한다
+          lastReasons = !out ? ['broken'] : cand.titleEn && cand.titleKo ? cand.verdict.reasons : [...cand.verdict.reasons, 'titles'];
+          for (const x of lastReasons) if (x !== 'titles') allReasons.add(x);
+          const good = cand.verdict.ok;
           if (cand.titleEn && cand.titleKo && (good || !best)) best = cand;
           if (good && cand.titleEn && cand.titleKo) break;
         }
         if (!best) { await fail(it, 'ai_bad_output'); continue; }
         const { titleEn, titleKo } = best;
         let translation = best.translation;
-        if (!translation || !numbersMatch(body, translation).ok) {
-          // 2번 다 숫자가 다르면 번역 칸에 원문을 넣고 사람에게 확인을 맡긴다
+        if (!best.verdict.ok) {
+          // 재생성까지 통과하지 못하면(숫자 불일치 · 번역 안 됨) 번역 칸에 원문을 넣고 사람에게 확인을 맡긴다
           translation = body;
           needsReview = true;
+          reviewReason = reviewReasonText([...best.verdict.reasons, ...allReasons], best.verdict.target);
         }
         fields = placeByLanguage({ srcLang, source: body, translation, titleEn, titleKo });
       }
@@ -352,7 +368,7 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
       const guard = contentGuardViolations(content);
       if (guard.length) { await fail(it, `forbidden_text:${guard.join(',')}`, { final: true }); continue; }
 
-      ready.push({ item: it, slug, path: `${BLOG_DIR}/${slug}.json`, content, obj, title, title_ko, check: check.result === 'verified' ? 'verified' : `blocked:${check.reason}`, needsReview });
+      ready.push({ item: it, slug, path: `${BLOG_DIR}/${slug}.json`, content, obj, title, title_ko, check: check.result === 'verified' ? 'verified' : `blocked:${check.reason}`, needsReview, reviewReason });
     } catch (e) {
       const err = e as { quota?: boolean; ai?: boolean; name?: string };
       if (err?.quota) { aiStopped = true; await fail(it, 'ai_quota', { count: false }); }
@@ -368,8 +384,9 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
 
   // ── 시험 모드: 커밋·D1·알림 없이 JSON 을 돌려준다 ──
   if (dry) {
-    summary.drafts = ready.map((r) => ({ path: r.path, json: r.obj, check: r.check, needsReview: r.needsReview }));
-    for (const r of ready) summary.processed.push({ urn: r.item.urn, slug: r.slug, status: 'dry_run', title: r.title, title_ko: r.title_ko });
+    summary.drafts = ready.map((r) => ({ path: r.path, json: r.obj, check: r.check, needsReview: r.needsReview, reviewReason: r.reviewReason }));
+    // 번역 확인 필요 여부를 응답에도 남긴다 — 알림이 안 가도 Make 쪽 응답에서 보인다
+    for (const r of ready) summary.processed.push({ urn: r.item.urn, slug: r.slug, status: 'dry_run', title: r.title, title_ko: r.title_ko, needsReview: r.needsReview, reviewReason: r.reviewReason });
     return finish(summary, sub);
   }
 
@@ -388,7 +405,7 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
   }
 
   // ── GitHub 한 커밋 ──
-  const msg = `blog(auto): LinkedIn 글 ${ready.length}건 자동 게시 — ${ready.map((r) => r.slug).join(', ')}\n\n${ready.map((r) => `- ${r.slug}: ${postUrlOf(r.item.urn)}`).join('\n')}`;
+  const msg = `blog(auto): LinkedIn 글 ${ready.length}건 자동 게시 — ${ready.map((r) => r.slug).join(', ')}\n\n${ready.map((r) => `- ${r.slug}: ${postUrlOf(r.item.urn)}${r.needsReview ? ` — 번역 확인 필요(${r.reviewReason})` : ''}`).join('\n')}`;
   const c = await commitFiles(token, sub, ready.map((r) => ({ path: r.path, content: r.content })), msg);
   if (!c.ok) {
     console.error('[linkedin-ingest] GitHub 커밋 실패:', c.error);
@@ -407,7 +424,7 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
       summary.errors.push({ urn: r.item.urn, reason: 'd1_publish_record_failed' });
       failures.push({ urn: r.item.urn, reason: 'd1_publish_record_failed(게시는 됨 — 다음 요청이 저장소에서 확인해 기록)', attempts: null, final: false });
     }
-    summary.processed.push({ urn: r.item.urn, slug: r.slug, status: 'published', title: r.title, title_ko: r.title_ko });
+    summary.processed.push({ urn: r.item.urn, slug: r.slug, status: 'published', title: r.title, title_ko: r.title_ko, needsReview: r.needsReview, reviewReason: r.reviewReason });
   }
   await notify({ dry, published: ready, failures, review: ready.filter((r) => r.needsReview) });
   return finish(summary, sub);
@@ -431,7 +448,8 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
       await send(`📰 LinkedIn 글 자동 게시 — ${p.published.length}건 (배포 반영까지 몇 분 걸립니다)\n${lines.join('\n')}`, p.published.map((r) => r.slug).join(','));
     }
     if (p.review.length) {
-      await send(`⚠️ 번역 확인 필요 — ${p.review.length}건\n원문과 번역의 숫자가 두 번 모두 달라 번역 칸에 원문을 그대로 넣었습니다. Keystatic 에서 번역을 고쳐 주세요.\n${p.review.map((r) => `• ${r.title_ko}\n  ${koPageUrl(r.slug)}`).join('\n')}`, 'review');
+      // 사유는 글마다(숫자 불일치 / 번역 안 됨) — lib/linkedin-ingest.js reviewReasonText
+      await send(`⚠️ 번역 확인 필요 — ${p.review.length}건\n재생성까지 번역 검사를 통과하지 못해 번역 칸에 원문을 그대로 넣었습니다. Keystatic 에서 번역을 고쳐 주세요.\n${p.review.map((r) => `• ${r.title_ko}\n  사유: ${r.reviewReason ?? '번역 확인 필요'}\n  ${koPageUrl(r.slug)}`).join('\n')}`, 'review');
     }
     if (p.failures.length) {
       await send(`❌ LinkedIn 자동 게시 실패 — ${p.failures.length}건\n${p.failures.map((f) => `• ${f.urn}\n  원인: ${f.reason}${f.attempts != null ? ` · 시도 ${f.attempts}/${MAX_ATTEMPTS}` : ''}${f.final ? ' · 자동 재시도 멈춤(failed)' : ' · 다음 요청 때 다시 시도'}`).join('\n')}`, 'failed');

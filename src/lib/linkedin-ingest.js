@@ -3,7 +3,7 @@
 // 흐름(실제 호출은 src/pages/api/linkedin/ingest.ts):
 //   Make(외부 자동화)가 매일 09:30 KST 에 회사 페이지 최근 글을 묶어 POST /api/linkedin/ingest 로 보낸다.
 //   → 글 객체 정규화(normalizePost) → 처리 대상 판정(eligibility) → 기준 시각(CUTOFF_MS) → 기존 글·D1 중복 판정(isDuplicate)
-//   → LinkedIn 공개 임베드로 대조(classifyEmbedCheck) → Workers AI 번역·제목(buildAiRequest · parseAiJson · numbersMatch)
+//   → LinkedIn 공개 임베드로 대조(classifyEmbedCheck) → Workers AI 번역·제목(buildAiRequest · parseAiJson · sanitizeAiText · judgeTranslation)
 //   → 블로그 JSON 조립(buildPostDraft) → 스키마(blog-schema.js)·금지 문자열(source-guard.js) 검사 → GitHub 한 커밋.
 //
 // ⚠ .js 이고 순수 모듈만 import 한다 — node 테스트(scripts/test-linkedin-ingest.mjs)와 Worker 가 같은 함수를 쓴다.
@@ -194,6 +194,116 @@ export function detectLang(text) {
   return ko > 0 && ko / (ko + en) >= 0.3 ? 'ko' : 'en';
 }
 
+// ── 번역 언어 검사 ──────────────────────────────────────────────────────
+// AI 가 번역 대신 원문을 그대로 돌려주는 일이 있다(2026-12-17 운영 시험: 영어 원문의 body_ko 가 원문과 글자까지 같았는데
+//   숫자만 보던 검사를 통과했다). 그래서 번역이 정말 목표 언어로 되었는지 본다 — 방식은 detectLang 과 같은 한글 비율.
+// 판정 전에 해시태그(#…)·URL·이모지를 뺀다 — 번역 규칙상 원문 그대로 두는 부분이라 비율을 흐린다.
+// 문턱값(2026-12-17, 기존 53편의 body·body_ko 를 같은 방식으로 잰 값):
+//   body(영어) 한글 비율 최대 0.017(rochester-business-journal-feature) · body_ko(한국어) 최소 0.330(photonics-west-thank-you-spie, 고유명사 많음)
+//   → 목표가 한국어면 ≥ 0.2, 목표가 영어면 ≤ 0.1. 양쪽 모두 기존 글과 0.08 이상 떨어져 있고,
+//     번역 안 된 글(영어 원문 ≈ 0 · 한국어 원문 ≥ 0.3, detectLang 기준)과는 크게 떨어져 있다.
+// 원문 그대로(공백 정리 후 같음)는 글자가 1자라도 있으면 실패다(짧은 글 "Proud moment! #CES2026" 도 번역해야 한다).
+//   해시태그·URL·이모지뿐인 글(판정할 글자 0자)만 원문 그대로를 받아들인다.
+// 한글 비율 판정은 글자가 LANG_MIN_LETTERS 이상일 때만 한다 — 짧은 글은 고유명사 몇 개로 비율이 크게 흔들린다.
+// ⚠ 글자 수 기준이라, 한 문장만 번역하고 나머지를 원문으로 둔 '반쯤 번역'은 못 잡을 수 있다(기존 글과의 간격을 지키려고 문턱을 올리지 않았다).
+export const LANG_MIN_LETTERS = 20;
+export const KO_TARGET_MIN = 0.2;
+export const EN_TARGET_MAX = 0.1;
+/** 언어 판정용 — 해시태그·URL·이모지(이모지 변형 선택자·ZWJ 포함)를 공백으로. @param {string} text */
+export const stripForLang = (text) => String(text ?? '')
+  .replace(/https?:\/\/\S+|www\.\S+/gi, ' ')
+  .replace(/#[\p{L}\p{N}_]+/gu, ' ')
+  .replace(/[\p{Extended_Pictographic}‍️\u{1f3fb}-\u{1f3ff}]/gu, ' ');
+/** 한글 수 · 라틴 수 · 한글 비율(글자가 없으면 null). @param {string} text */
+export function langStats(text) {
+  const s = stripForLang(text);
+  const ko = (s.match(/[가-힣ㄱ-ㆎ]/g) ?? []).length;
+  const en = (s.match(/[A-Za-z]/g) ?? []).length;
+  return { ko, en, ratio: ko + en ? ko / (ko + en) : null };
+}
+/** 원문 언어 — detectLang 을 해시태그·URL·이모지를 뺀 글에 쓴다(영어 해시태그가 많은 한국어 글을 영어로 잘못 보지 않게).
+ *  언어 검사와 같은 기준이라, 원문 칸 배치와 번역 판정이 어긋나지 않는다. @param {string} text @returns {'en' | 'ko'} */
+export const srcLangOf = (text) => /** @type {'en' | 'ko'} */ (detectLang(stripForLang(text)));
+const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+/**
+ * 번역을 받아들일 수 있는가(숫자 검사와 별개). 제목에는 쓰지 않는다(고유명사만으로 된 제목이 있다).
+ * @param {string} source @param {string} translation @param {'en' | 'ko'} srcLang
+ * @returns {{ ok: boolean, reason: null | 'empty' | 'same' | 'language', target: 'en' | 'ko', ratio: number | null }}
+ *   reason: empty 번역 없음 · same 원문과 같음(공백 정리 후) · language 목표 언어가 아님
+ */
+export function checkTranslationLang(source, translation, srcLang) {
+  const target = srcLang === 'ko' ? 'en' : 'ko';
+  const t = langStats(translation);
+  if (!squash(translation)) return { ok: false, reason: 'empty', target, ratio: t.ratio };
+  const src = langStats(source);
+  if (src.ko + src.en === 0) return { ok: true, reason: null, target, ratio: t.ratio };
+  if (squash(translation) === squash(source)) return { ok: false, reason: 'same', target, ratio: t.ratio };
+  if (src.ko + src.en < LANG_MIN_LETTERS) return { ok: true, reason: null, target, ratio: t.ratio };
+  const good = t.ratio !== null && (target === 'ko' ? t.ratio >= KO_TARGET_MIN : t.ratio <= EN_TARGET_MAX);
+  return good ? { ok: true, reason: null, target, ratio: t.ratio } : { ok: false, reason: 'language', target, ratio: t.ratio };
+}
+/**
+ * 번역 판정 — 숫자 일치 && 언어 검사. 실패 사유 목록: 'numbers'(숫자) · 'untranslated'(비었거나 원문 그대로이거나 목표 언어 아님).
+ * @param {string} source @param {string} translation @param {'en' | 'ko'} srcLang
+ * @returns {{ ok: boolean, reasons: ('numbers' | 'untranslated')[], target: 'en' | 'ko' }}
+ */
+export function judgeTranslation(source, translation, srcLang) {
+  const lang = checkTranslationLang(source, translation, srcLang);
+  const reasons = /** @type {('numbers' | 'untranslated')[]} */ ([]);
+  if (!lang.ok) reasons.push('untranslated');
+  // 비었거나 원문 그대로면 숫자 검사는 뜻이 없다(원문 그대로면 숫자는 당연히 같다)
+  if (lang.reason !== 'empty' && lang.reason !== 'same' && !numbersMatch(source, translation).ok) reasons.push('numbers');
+  return { ok: !reasons.length, reasons, target: lang.target };
+}
+const LANG_NAME = { en: 'English', ko: 'Korean' };
+/**
+ * 사유: numbers 숫자 불일치 · untranslated 번역 안 됨 · titles 제목 빠짐 · broken 응답이 JSON 이 아님 · retry_error 재생성 호출 실패.
+ * @typedef {'numbers' | 'untranslated' | 'titles' | 'broken' | 'retry_error'} AiIssue
+ */
+/**
+ * 재생성(2번째 시도) 안내 — 첫 시도의 실패 사유에 맞춘다.
+ * @param {AiIssue[]} reasons @param {'en' | 'ko'} target
+ */
+export function retryNoteFor(reasons, target) {
+  const notes = [];
+  if (reasons.includes('broken')) return 'Your previous answer was not a valid JSON object. Answer with ONLY the JSON object described above.';
+  if (reasons.includes('titles')) notes.push('Your previous answer was missing "title_en" or "title_ko". Return all three fields.');
+  if (reasons.includes('untranslated')) notes.push(`Your previous translation was not written in ${LANG_NAME[target]} (it was empty or left in the original language). You MUST translate the post into ${LANG_NAME[target]}.`);
+  if (reasons.includes('numbers')) notes.push('Your previous translation changed or dropped some numbers. Copy every number exactly.');
+  return notes.join(' ');
+}
+/**
+ * '번역 확인 필요' 알림의 사유 한 줄 — 두 시도의 사유를 합쳐 받는다(제목 빠짐은 알림에 넣지 않는다 — 게시된 글은 제목이 있다).
+ * @param {AiIssue[]} reasons @param {'en' | 'ko'} target
+ */
+export function reviewReasonText(reasons, target) {
+  const out = [];
+  if (reasons.includes('untranslated')) out.push(`번역 안 됨(${target === 'ko' ? '한국어' : '영어'}로 번역되지 않음)`);
+  if (reasons.includes('numbers')) out.push('숫자 불일치(원문과 번역의 숫자가 다름)');
+  if (reasons.includes('broken')) out.push('재생성 응답 깨짐');
+  if (reasons.includes('retry_error')) out.push('재생성 호출 실패');
+  return out.join(' · ') || '번역 확인 필요';
+}
+
+// ── AI 출력 문자 정리 ───────────────────────────────────────────────────
+// AI 가 원문에 없는 줄바꿈 방지 하이픈·특수 공백을 넣는다(2026-12-17 운영 시험: "Thin‑Film" 의 U+2011).
+//   원문에 없는 것만 일반 문자로 바꾼다 — 원문에 있으면 그대로 둔다. 원문(source)은 바꾸지 않는다.
+//   em dash(—) · en dash(–) · 둥근 따옴표 · 이모지는 건드리지 않는다.
+const AI_CHAR_FIX = [['‐', '-'], ['‑', '-'], [' ', ' '], [' ', ' '], [' ', ' ']];
+/**
+ * 글자가 아닌 값은 그대로 돌려준다(제목 없음 처리는 cleanTitle) — 반환 형은 받은 형과 같다.
+ * @template T
+ * @param {T} text AI 가 만든 글 @param {string} source 원문
+ * @returns {T}
+ */
+export function sanitizeAiText(text, source) {
+  if (typeof text !== 'string') return text;
+  const src = String(source ?? '');
+  let out = text;
+  for (const [ch, to] of AI_CHAR_FIX) if (!src.includes(ch)) out = out.split(ch).join(to);
+  return /** @type {T} */ (/** @type {unknown} */ (out));
+}
+
 // ── 요약(excerpt) ───────────────────────────────────────────────────────
 /** 기존 53편의 규칙: 본문 첫 줄(** 제거) · 160자를 넘으면 160자에서 자르고 "…". @param {string} body */
 export function excerptOf(body) {
@@ -351,6 +461,7 @@ export function buildAiRequest({ source, srcLang, examples, retryNote }) {
     ex,
     retryNote ? `NOTE: ${retryNote}` : '',
     'Answer with ONLY a JSON object: {"title_en": "...", "title_ko": "...", "translation": "..."}',
+    `"translation" MUST be written in ${srcLang === 'ko' ? 'English' : 'Korean'} (the target language) — never return the original text unchanged.`,
   ].filter(Boolean).join('\n');
   return { instructions, input: source, reasoning: { effort: 'low' } };
 }

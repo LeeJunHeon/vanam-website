@@ -1,10 +1,10 @@
 // scripts/test-linkedin-ingest.mjs — LinkedIn 글 자동 게시(src/lib/linkedin-ingest.js · src/pages/api/linkedin/ingest.ts) 테스트
 //
 //   ① 순수 함수: 정규화 · little text · 번호→시각·KST 날짜 · 기준 시각 · 중복(±3초) · slug · 제목 · 요약 · 60자 보강 ·
-//      숫자 검사(월 이름 예외) · 원문 언어 · 금지 문자열 · 상수 시간 비교 · 스키마 · LinkedIn 대조 · AI 응답 읽기
+//      숫자 검사(월 이름 예외) · 원문 언어 · 번역 언어 검사(53편 양방향 회귀) · AI 특수 문자 정리 · 금지 문자열 · 상수 시간 비교 · 스키마 · LinkedIn 대조 · AI 응답 읽기
 //   ② 실제 수신 API 를 esbuild 로 묶어 돌린다 — 가짜: D1(linkedin_posts 한 표) · Workers AI · fetch(LinkedIn 임베드·GitHub) · 구글챗.
 //      인증(503 미설정·32자 미만 / 401 / 405) · 형식(400·413) · 시험 모드(커밋·D1·알림 없음) · 한국어 원문 · 기존 글·±3초·기준 시각 ·
-//      3건 제한 · GitHub 한 커밋(충돌 1회 재시도) · LinkedIn 대조 3종 · 번역 숫자 불일치 · AI 한도 초과 · 리포스트 · 금지 문자열 ·
+//      3건 제한 · GitHub 한 커밋(충돌 1회 재시도) · LinkedIn 대조 3종 · 번역 숫자 불일치 · 번역 안 됨(원문 그대로) · 특수 문자 정리 · AI 한도 초과 · 리포스트 · 금지 문자열 ·
 //      3회 실패 → failed · 동시 요청 표시
 // 네트워크·비밀값 없이 돈다.
 import { build } from 'esbuild';
@@ -178,6 +178,74 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   const req = L.buildAiRequest({ source: '원문', srcLang: 'ko', examples: [{ title: 'Day 1 at CES 2025', title_ko: 'CES 2025 첫째 날' }] });
   ok('AI 요청: 방향·예시·JSON 지시', req.instructions.includes('Korean → English') && req.instructions.includes('CES 2025 첫째 날') && req.instructions.includes('"translation"') && req.input === '원문' && req.reasoning.effort === 'low');
   eq('모델 상수', L.AI_MODEL, '@cf/openai/gpt-oss-120b');
+  ok('AI 요청: 출력 형식에 목표 언어(한→영 English · 영→한 Korean)', req.instructions.includes('"translation" MUST be written in English')
+    && L.buildAiRequest({ source: 'x', srcLang: 'en', examples: [] }).instructions.includes('"translation" MUST be written in Korean'));
+}
+
+// 번역 언어 검사 — 2026-12-17 운영 시험에서 영어 원문이 번역 칸에 그대로 돌아왔는데 숫자 검사만으로 통과했다
+{
+  const C = L.checkTranslationLang, J = L.judgeTranslation;
+  // 실제 사례 모양(영어 원문 · 번역 칸에 원문 그대로)
+  const enSrc = 'VanaM is heading to SEMICON Taiwan 2026! Visit us at booth 12 from September 3 to learn about our thin-film solutions. #SEMICONTaiwan #VanaM';
+  eq('언어: 영어 원문을 그대로 돌려줌 → 실패(same) · 사유 번역 안 됨 · 숫자 검사는 하지 않음', [C(enSrc, enSrc, 'en').reason, J(enSrc, enSrc, 'en').reasons], ['same', ['untranslated']]);
+  eq('언어: 공백만 다른 원문도 같다고 본다', C(enSrc, '  ' + enSrc.replace(/ /g, '  ') + '\n', 'en').reason, 'same');
+  eq('언어: 영어로 고쳐 쓴 글(원문과 다름) → 실패(language)', C(enSrc, enSrc.replace('heading to', 'going to'), 'en').reason, 'language');
+  const koSrc = '반암이 9월 3일부터 SEMICON Taiwan 2026 부스 12에서 박막 솔루션을 선보입니다. 많은 관심 부탁드립니다! #SEMICONTaiwan';
+  eq('언어: 한국어 원문을 그대로 돌려줌 → 실패(same)', C(koSrc, koSrc, 'ko').reason, 'same');
+  eq('언어: 한→영인데 번역이 한국어 → 실패(language)', C(koSrc, '반암은 9월 3일부터 SEMICON Taiwan 2026 12번 부스에서 박막 제품을 보여 드립니다.', 'ko').reason, 'language');
+  eq('언어: 정상 번역 양방향 통과', [J(enSrc, '반암이 SEMICON Taiwan 2026에 갑니다! 9월 3일부터 12번 부스에서 박막 솔루션을 만나 보세요. #SEMICONTaiwan #VanaM', 'en'), J(koSrc, 'VanaM will showcase thin-film solutions at SEMICON Taiwan 2026, booth 12, from September 3. We look forward to your interest! #SEMICONTaiwan', 'ko')].map((x) => [x.ok, x.reasons]), [[true, []], [true, []]]);
+  eq('언어: 빈 번역 → 실패(empty)', [C(enSrc, '  \n', 'en').reason, J(enSrc, '', 'en').reasons], ['empty', ['untranslated']]);
+  eq('언어: 숫자만 틀림 → 사유 숫자 / 둘 다 틀림 → 둘 다', [J(enSrc, '반암이 SEMICON Taiwan 2025에 갑니다! 9월 3일부터 12번 부스에서 만나요. #SEMICONTaiwan', 'en').reasons, J(enSrc, 'VanaM goes to SEMICON Taiwan 2025 booth 12 on September 3 for thin films and much more.', 'en').reasons], [['numbers'], ['untranslated', 'numbers']]);
+  // 해시태그·URL·이모지는 판정에서 뺀다
+  eq('언어: 해시태그·URL·이모지 제거 후 글자 수', L.langStats('🚀 #VanaM #반암 https://vanam.co.kr/ko/ www.vanam.co.kr 👍🏻 안녕 Hi'), { ko: 2, en: 2, ratio: 0.5 });
+  const tagHeavy = '🎉 #CES2026 #VanaM #ThinFilm #Semiconductor https://vanam.co.kr 🚀';
+  eq('언어: 해시태그·URL 뿐인 짧은 글 → 원문 그대로여도 통과(판정할 글자 없음)', [C(tagHeavy, tagHeavy, 'en').ok, J(tagHeavy, tagHeavy, 'en').ok], [true, true]);
+  const tagMostly = 'See you there! #CES2026 #VanaM #ThinFilm #Semiconductor #LasVegas https://vanam.co.kr/ko/news/';
+  eq('언어: 해시태그·URL 이 대부분인 짧은 글 → 원문 그대로는 실패(same) · 번역은 통과(짧아서 비율 판정 안 함)', [C(tagMostly, tagMostly, 'en').reason, C(tagMostly, '그곳에서 뵙겠습니다! #CES2026 #VanaM #ThinFilm #Semiconductor #LasVegas https://vanam.co.kr/ko/news/', 'en').ok], ['same', true]);
+  eq('언어: 짧은 글 원문 그대로 → 실패(영어·한국어)', [C('Proud moment! 🎉 #CES2026 #Vanam', 'Proud moment! 🎉 #CES2026 #Vanam', 'en').reason, C('자랑스러운 순간! #CES2026', '자랑스러운 순간! #CES2026', 'ko').reason], ['same', 'same']);
+  eq('언어: 짧은 고유명사 글(20자 미만) → 고유명사만 남은 번역도 통과', C('VanaM @ CES 2026 🎉', 'CES 2026의 VanaM 🎉', 'en').ok, true);
+  // 원문 언어: 해시태그·URL·이모지를 뺀 글로 판정 — 영어 해시태그가 많은 한국어 글
+  const krTags = '반암이 박막 신제품을 공개했습니다. 감사합니다! #ThinFilm #Semiconductor #Materials #Innovation #DeepTech #Startup #Korea #Rochester #Photonics #Luminate #SPIE #CES2026';
+  eq('원문 언어: 영어 해시태그가 많은 한국어 글 → ko (detectLang 원문 그대로는 en)', [L.srcLangOf(krTags), L.detectLang(krTags)], ['ko', 'en']);
+  eq('원문 언어: 영어 글 · 한국어 글 · 글자 없음', [L.srcLangOf(enSrc), L.srcLangOf(koSrc), L.srcLangOf('🎉 #반암 #VanaM')], ['en', 'ko', 'en']);
+  // 고유명사가 많은 글: 한국어 번역에 영문 이름이 많이 남아도 통과, 영어 번역에 한글 이름 하나는 통과
+  const nounsEn = 'Thank you SPIE Photonics West, Moscone Center, AIM Photonics, Luminate NY and Rochester Institute of Technology for an amazing week in San Francisco!';
+  const nounsKo = 'SPIE Photonics West, Moscone Center, AIM Photonics, Luminate NY, Rochester Institute of Technology 여러분, 샌프란시스코에서 멋진 한 주를 보내게 해 주셔서 감사드립니다!';
+  eq('언어: 고유명사가 많은 영→한 번역 통과 · 원문 그대로는 실패', [C(nounsEn, nounsKo, 'en').ok, C(nounsEn, nounsEn, 'en').reason], [true, 'same']);
+  eq('언어: 한→영 번역에 한글 이름(반암) 하나 남아도 통과', C('반암이 SPIE Photonics West 2026에서 박막 기술을 발표했습니다. 감사합니다!', 'VanaM (반암) presented its thin-film technology at SPIE Photonics West 2026. Thank you!', 'ko').ok, true);
+  // 회귀: 기존 53편의 (body, body_ko) 쌍 — 영→한(body → body_ko) · 한→영(body_ko → body) 모두 통과
+  const rows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).map((f) => ({ slug: f.slice(0, -5), ...JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8')) }));
+  const badEnKo = rows.filter((r) => !C(r.body, r.body_ko, 'en').ok).map((r) => r.slug);
+  const badKoEn = rows.filter((r) => !C(r.body_ko, r.body, 'ko').ok).map((r) => r.slug);
+  eq(`언어 회귀: 기존 ${rows.length}편 영→한(body → body_ko) 전부 통과`, badEnKo, []);
+  eq(`언어 회귀: 기존 ${rows.length}편 한→영(body_ko → body) 전부 통과`, badKoEn, []);
+  eq('언어 회귀: 53편 모두 판정 대상(글자 20자 이상 — 건너뛴 글 없음)', rows.filter((r) => L.langStats(r.body).ko + L.langStats(r.body).en < L.LANG_MIN_LETTERS || L.langStats(r.body_ko).ko + L.langStats(r.body_ko).en < L.LANG_MIN_LETTERS).map((r) => r.slug), []);
+  // 재생성 안내 · 알림 사유
+  eq('재생성 안내: 사유별 문구', [
+    L.retryNoteFor(['numbers'], 'ko'),
+    L.retryNoteFor(['untranslated'], 'ko').includes('MUST translate the post into Korean') && !L.retryNoteFor(['untranslated'], 'ko').includes('number'),
+    L.retryNoteFor(['untranslated'], 'en').includes('into English'),
+    L.retryNoteFor(['untranslated', 'numbers'], 'ko').includes('Korean') && L.retryNoteFor(['untranslated', 'numbers'], 'ko').includes('Copy every number exactly'),
+    L.retryNoteFor(['titles'], 'ko'),
+    L.retryNoteFor(['broken'], 'ko'),
+  ], ['Your previous translation changed or dropped some numbers. Copy every number exactly.', true, true, true, 'Your previous answer was missing "title_en" or "title_ko". Return all three fields.',
+    'Your previous answer was not a valid JSON object. Answer with ONLY the JSON object described above.']);
+  eq('알림 사유: 숫자 불일치 / 번역 안 됨 / 둘 다', [L.reviewReasonText(['numbers'], 'ko'), L.reviewReasonText(['untranslated'], 'ko'), L.reviewReasonText(['untranslated'], 'en'), L.reviewReasonText(['untranslated', 'numbers'], 'ko')],
+    ['숫자 불일치(원문과 번역의 숫자가 다름)', '번역 안 됨(한국어로 번역되지 않음)', '번역 안 됨(영어로 번역되지 않음)', '번역 안 됨(한국어로 번역되지 않음) · 숫자 불일치(원문과 번역의 숫자가 다름)']);
+  eq('알림 사유: 재생성 깨짐·호출 실패 · 제목 빠짐은 넣지 않음', [L.reviewReasonText(['numbers', 'broken'], 'ko'), L.reviewReasonText(['untranslated', 'retry_error'], 'ko'), L.reviewReasonText(['numbers', 'titles'], 'ko')],
+    ['숫자 불일치(원문과 번역의 숫자가 다름) · 재생성 응답 깨짐', '번역 안 됨(한국어로 번역되지 않음) · 재생성 호출 실패', '숫자 불일치(원문과 번역의 숫자가 다름)']);
+}
+
+// AI 출력 문자 정리 — 원문에 없는 U+2010·U+2011 → "-", U+00A0·U+202F·U+2007 → 공백. 원문에 있으면 그대로.
+{
+  const S = L.sanitizeAiText;
+  const src = '박막 연구와 생산을 잇는 반암의 고부가가치 솔루션';
+  eq('문자 정리: 제목·번역의 U+2011 → 하이픈', [S('Thin\u2011Film Solutions', src), S('research\u2011manufacturing and higher\u2011value', src)], ['Thin-Film Solutions', 'research-manufacturing and higher-value']);
+  eq('문자 정리: U+2010 → 하이픈 · U+00A0·U+202F·U+2007 → 공백', S('a\u2010b c\u00a0d e\u202ff g\u2007h', src), 'a-b c d e f g h');
+  eq('문자 정리: 원문에 U+2011 이 있으면 유지(다른 문자는 정리)', S('Thin\u2011Film\u00a0X', 'Our Thin\u2011Film line'), 'Thin\u2011Film X');
+  eq('문자 정리: em dash·en dash·둥근 따옴표·이모지·일반 하이픈은 그대로', S('A — B – C “D” ‘E’ 🚀 x-y', src), 'A — B – C “D” ‘E’ 🚀 x-y');
+  eq('문자 정리: 글자가 아닌 값은 그대로(제목 없음 처리는 cleanTitle)', [S(undefined, src), S(null, src), L.cleanTitle(S(undefined, src))], [undefined, null, '']);
+  eq('문자 정리 후 slug: 일반 하이픈과 같은 결과', L.slugBase(L.cleanTitle(S('Thin\u2011Film Partnership With KIST', src))), 'thin-film-partnership-with-kist');
 }
 
 // ══ ② 수신 API 묶어서 돌리기 ═══════════════════════════════════════════════════
@@ -421,6 +489,72 @@ const aiGood = (title_en, title_ko, translation) => () => ({ output: [{ type: 'm
   const blob = JSON.parse(r.state.ghCalls.find((c) => c.path === '/git/blobs')?.b.content ?? '{}');
   eq('숫자 불일치: body_ko 에 원문(EN)', [blob.body, blob.body_ko], [src, src]);
   eq('숫자 불일치: 게시 알림 + 번역 확인 알림', r.state.chats.map((c) => [c.text.includes('LinkedIn 글 자동 게시 — 1건'), c.text.includes('번역 확인 필요 — 1건')]), [[true, false], [false, true]]);
+  ok('숫자 불일치: 알림 사유 = 숫자 불일치', r.state.chats[1]?.text.includes('사유: 숫자 불일치') && !r.state.chats[1]?.text.includes('번역 안 됨'));
+  ok('숫자 불일치: 재생성 안내에 언어 문구 없음', !r.state.aiCalls[1]?.input?.instructions.includes('MUST translate the post'));
+}
+
+// 번역 안 됨(원문 그대로) 2회 → 번역 칸에 원문 · 번역 확인 알림(사유: 번역 안 됨) — 2026-12-17 운영 시험 사례
+{
+  const src = 'VanaM is heading to SEMICON Taiwan 2026! Visit us at booth 12 from September 3 to learn about our thin-film solutions. #SEMICONTaiwan';
+  const r = await run({ body: [post('2026-12-15T04:00:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', src) });
+  eq('번역 안 됨: AI 2회(재생성 1회 — 글당 최대 2번 그대로)', r.state.aiCalls.length, 2);
+  const note = r.state.aiCalls[1]?.input?.instructions ?? '';
+  eq('번역 안 됨: 재생성 안내 = 한국어로 번역하라 · 숫자 문구 없음', [note.includes('You MUST translate the post into Korean'), note.includes('Copy every number exactly')], [true, false]);
+  ok('번역 안 됨: 첫 요청에는 재생성 안내 없음', !(r.state.aiCalls[0]?.input?.instructions ?? '').includes('NOTE:'));
+  const blob = JSON.parse(r.state.ghCalls.find((c) => c.path === '/git/blobs')?.b.content ?? '{}');
+  eq('번역 안 됨: body_ko 에 원문 · 제목은 AI 제목', [blob.body, blob.body_ko, blob.title_ko], [src, src, 'SEMICON Taiwan 2026 참가']);
+  eq('번역 안 됨: 게시 알림 + 번역 확인 알림', r.state.chats.map((c) => [c.text.includes('LinkedIn 글 자동 게시 — 1건'), c.text.includes('번역 확인 필요 — 1건')]), [[true, false], [false, true]]);
+  ok('번역 안 됨: 알림 사유 = 번역 안 됨(한국어)', r.state.chats[1]?.text.includes('사유: 번역 안 됨(한국어로 번역되지 않음)') && !r.state.chats[1]?.text.includes('숫자 불일치'));
+  // 알림이 안 가도 남도록: 응답 processed · 커밋 메시지에도 번역 확인 필요
+  eq('번역 안 됨: 응답 processed 에 needsReview · reviewReason', [r.out.processed[0]?.needsReview, r.out.processed[0]?.reviewReason], [true, '번역 안 됨(한국어로 번역되지 않음)']);
+  ok('번역 안 됨: 커밋 메시지에 번역 확인 필요(사유)', r.state.ghCalls.find((c) => c.m === 'POST' && c.path === '/git/commits')?.b.message.includes('번역 확인 필요(번역 안 됨(한국어로 번역되지 않음))'));
+  // 시험 모드 응답에도 사유가 남는다
+  const dr = await run({ dry: true, body: [post('2026-12-15T04:10:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', src) });
+  eq('번역 안 됨(시험 모드): needsReview · reviewReason', [dr.out.drafts?.[0]?.needsReview, dr.out.drafts?.[0]?.reviewReason], [true, '번역 안 됨(한국어로 번역되지 않음)']);
+  // 첫 번째는 원문 그대로, 재생성은 정상 번역 → 정상 게시
+  const ko = '반암이 SEMICON Taiwan 2026에 갑니다! 9월 3일부터 12번 부스에서 박막 솔루션을 만나 보세요. #SEMICONTaiwan';
+  const fix = await run({ dry: true, body: [post('2026-12-15T04:20:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: (i) => aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', i === 0 ? src : ko)() });
+  eq('번역 안 됨 → 재생성 정상: 번역 확인 불필요 · body_ko = 번역', [fix.state.aiCalls.length, fix.out.drafts?.[0]?.needsReview, fix.out.drafts?.[0]?.reviewReason, fix.out.drafts?.[0]?.json.body_ko], [2, false, null, ko]);
+  // 첫 시도 원문 그대로 · 재생성은 번역했지만 숫자 틀림 → 두 사유 모두 알림
+  const both = await run({ dry: true, body: [post('2026-12-15T04:22:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: (i) => aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', i === 0 ? src : ko.replace('2026', '2025'))() });
+  eq('원문 그대로 → 재생성 숫자 틀림: 두 사유 모두', [both.out.drafts?.[0]?.needsReview, both.out.drafts?.[0]?.reviewReason], [true, '번역 안 됨(한국어로 번역되지 않음) · 숫자 불일치(원문과 번역의 숫자가 다름)']);
+  // 첫 시도 원문 그대로 · 재생성 호출 실패 → 사유에 재생성 호출 실패
+  const rerr = await run({ dry: true, body: [post('2026-12-15T04:23:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: (i) => (i === 0 ? aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', src)() : new Error('InferenceUpstreamError')) });
+  eq('원문 그대로 → 재생성 호출 실패: 사유에 남김', [rerr.out.drafts?.[0]?.needsReview, rerr.out.drafts?.[0]?.reviewReason], [true, '번역 안 됨(한국어로 번역되지 않음) · 재생성 호출 실패']);
+  // 첫 응답이 JSON 아님 → 재생성 안내 = JSON 으로 답하라(번역 문구 아님) · 재생성 정상이면 정상 게시
+  const brk = await run({ dry: true, body: [post('2026-12-15T04:24:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: (i) => (i === 0 ? { response: 'garbage' } : aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', ko)()) });
+  const brkNote = brk.state.aiCalls[1]?.input?.instructions ?? '';
+  eq('첫 응답 깨짐 → 재생성 안내 JSON · 정상 게시', [brkNote.includes('not a valid JSON object'), brkNote.includes('MUST translate'), brk.out.drafts?.[0]?.needsReview], [true, false, false]);
+  // 첫 응답에 제목이 빠짐(번역은 정상) → 재생성 안내는 제목만, 번역 문구 없음
+  const nt = await run({ dry: true, body: [post('2026-12-15T04:25:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: (i) => aiGood(i === 0 ? '' : 'VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', ko)() });
+  const ntNote = nt.state.aiCalls[1]?.input?.instructions ?? '';
+  eq('제목 빠짐 → 재생성 안내 = 제목 · 번역/숫자 문구 없음 · 정상 게시', [ntNote.includes('missing "title_en"'), ntNote.includes('MUST translate'), ntNote.includes('Copy every number'), nt.out.drafts?.[0]?.needsReview], [true, false, false, false]);
+  // 영어 해시태그가 많은 한국어 원문 → 한국어 칸에 원문 · 영어 칸에 번역(예전 detectLang 은 영어로 봤다)
+  const krT = '반암이 박막 신제품을 공개했습니다. 감사합니다! #ThinFilm #Semiconductor #Materials #Innovation #DeepTech #Startup #Korea #Rochester #Photonics #Luminate #SPIE #CES2026';
+  const enT = 'VanaM has unveiled a new thin-film product. Thank you! #ThinFilm #Semiconductor #Materials #Innovation #DeepTech #Startup #Korea #Rochester #Photonics #Luminate #SPIE #CES2026';
+  const kt = await run({ dry: true, body: [post('2026-12-15T04:28:00Z', krT)], embed: () => ({ status: 200, html: embedHtml(krT) }), ai: aiGood('VanaM Unveils New Thin-Film Product', '반암 박막 신제품 공개', enT) });
+  eq('해시태그 많은 한국어 원문: body_ko = 원문 · body = 번역 · 확인 불필요 · 방향 한→영', [kt.out.drafts?.[0]?.json.body_ko, kt.out.drafts?.[0]?.json.body, kt.out.drafts?.[0]?.needsReview, kt.state.aiCalls[0]?.input?.instructions.includes('Korean → English')], [krT, enT, false, true]);
+  // 한국어 원문이 한국어로 돌아오면 → 재생성 안내는 영어로
+  const kr = '반암이 9월 3일부터 SEMICON Taiwan 2026 부스 12에서 신제품을 선보입니다. 많은 관심 부탁드립니다! #SEMICONTaiwan';
+  const kk = await run({ dry: true, body: [post('2026-12-15T04:30:00Z', kr)], embed: () => ({ status: 200, html: embedHtml(kr) }), ai: aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', kr) });
+  eq('한국어 원문 그대로: 재생성 안내 영어 · 번역 확인(영어) · body = 원문', [kk.state.aiCalls[1]?.input?.instructions.includes('You MUST translate the post into English'), kk.out.drafts?.[0]?.reviewReason, kk.out.drafts?.[0]?.json.body], [true, '번역 안 됨(영어로 번역되지 않음)', kr]);
+}
+
+// AI 특수 문자 정리 — 2026-12-17 운영 시험 사례(한→영 번역의 U+2011). 숫자·언어 검사·slug 보다 먼저
+{
+  const kr = '반암의 박막 연구와 생산을 잇는 고부가가치 솔루션을 소개합니다. 9월 3일 부스 12에서 뵙겠습니다.';
+  const en = 'Introducing VanaM\u2019s higher\u2011value Thin\u2011Film solutions that bridge research\u2011manufacturing.\u00a0See you at booth 12 on September 3.';
+  const r = await run({ dry: true, body: [post('2026-12-15T05:00:00Z', kr)], embed: () => ({ status: 200, html: embedHtml(kr) }), ai: aiGood('VanaM Thin\u2011Film Solutions', '반암 박막\u00a0솔루션', en) });
+  const j = r.out.drafts?.[0]?.json ?? {};
+  eq('문자 정리(흐름): 제목·번역의 U+2011·U+00A0 정리 · 둥근 따옴표 유지 · 원문 그대로', [j.title, j.title_ko, j.body, j.body_ko, r.out.drafts?.[0]?.path],
+    ['VanaM Thin-Film Solutions', '반암 박막 솔루션', 'Introducing VanaM\u2019s higher-value Thin-Film solutions that bridge research-manufacturing. See you at booth 12 on September 3.', kr, 'src/content/blog/vanam-thin-film-solutions.json']);
+  eq('문자 정리(흐름): AI 1회 · 번역 확인 불필요', [r.state.aiCalls.length, r.out.drafts?.[0]?.needsReview], [1, false]);
+  // 원문에 U+2011 이 있으면 번역의 U+2011 도 그대로
+  const src2 = 'Our Thin\u2011Film line is ready for mass production at booth 7. Thank you to all our partners!';
+  const ko2 = '반암의 Thin\u2011Film 라인이 7번 부스에서 양산 준비를 마쳤습니다. 모든 파트너 여러분께 감사드립니다!';
+  const r2 = await run({ dry: true, body: [post('2026-12-15T05:10:00Z', src2)], embed: () => ({ status: 200, html: embedHtml(src2) }), ai: aiGood('Thin\u2011Film Line Ready', 'Thin\u2011Film 라인 양산 준비', ko2) });
+  const j2 = r2.out.drafts?.[0]?.json ?? {};
+  eq('문자 정리(흐름): 원문에 U+2011 이 있으면 제목·번역 모두 유지', [j2.title, j2.title_ko, j2.body_ko, j2.body], ['Thin\u2011Film Line Ready', 'Thin\u2011Film 라인 양산 준비', ko2, src2]);
 }
 
 // AI 한도 초과 → pending(시도 안 셈) · 나머지 글도 pending · 알림
