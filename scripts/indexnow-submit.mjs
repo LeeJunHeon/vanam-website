@@ -16,7 +16,7 @@
 //   환경변수: INDEXNOW_ENDPOINT(전송 주소) · INDEXNOW_LIVE_BASE(라이브 주소) · INDEXNOW_WAIT_MS(재시도 간격) — 테스트용
 import fs from 'node:fs';
 import path from 'node:path';
-import { config, keyPath, submitUrls, toUrl, canonJson, RECORD_FILES } from './lib/indexnow-lib.mjs';
+import { config, keyPath, submitUrls, toUrl, canonJson, RECORD_FILES, waitForLiveBuild } from './lib/indexnow-lib.mjs';
 import lastmodConfig from './sitemap-lastmod.config.mjs';
 
 const argv = process.argv.slice(2);
@@ -68,15 +68,9 @@ async function liveIsThisBuild() {
   const local = path.join(DIST, lastmodConfig.publicRecord.file);
   if (!fs.existsSync(local)) { log(`${local} 이 없다 — 이번 빌드의 공개 기록을 찾을 수 없어 보내지 않는다`); return false; }
   const want = canonJson(JSON.parse(fs.readFileSync(local, 'utf8')));
-  const url = `${BASE}/sitemap-lastmod.json`;
-  for (let i = 1; i <= config.live.waitAttempts; i++) {
-    try {
-      const r = await getText(url);
-      if (r.status === 200 && canonJson(JSON.parse(r.text)) === want) { log(`라이브 공개 기록이 이번 빌드와 같다 (${i}번째 확인)`); return true; }
-      log(`라이브 공개 기록이 아직 이번 빌드와 다르다 (HTTP ${r.status}, ${i}/${config.live.waitAttempts})`);
-    } catch (e) { log(`라이브 공개 기록 요청 실패 — ${e.message} (${i}/${config.live.waitAttempts})`); }
-    if (i < config.live.waitAttempts) await sleep(Number(process.env.INDEXNOW_WAIT_MS) || config.live.waitIntervalMs);
-  }
+  // 대기 규칙은 scripts/lib/indexnow-lib.mjs waitForLiveBuild — 빌드 결과 알림(scripts/ci-run.mjs)도 같은 기준을 쓴다
+  const ok = await waitForLiveBuild({ want, url: `${BASE}/sitemap-lastmod.json`, attempts: config.live.waitAttempts, intervalMs: Number(process.env.INDEXNOW_WAIT_MS) || config.live.waitIntervalMs, getText, sleep, log });
+  if (ok) return true;
   log('라이브가 이번 빌드로 바뀐 것을 확인하지 못했다 — 보내지 않는다');
   return false;
 }

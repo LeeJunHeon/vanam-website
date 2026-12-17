@@ -4,6 +4,9 @@
 // ② 번들 검사: dist/server 에서 비밀값 이름 바로 뒤에 빈 문자열이 아닌 문자열 값이 붙은 모양
 //    (NAME: "값", "NAME": "값", .NAME ?? "값")을 찾으면 실패.
 // ③ 자가 시험: ②의 검사가 잡아야 할 것은 잡고, 잡으면 안 되는 것은 통과시키는지 임시 폴더로 확인한다.
+// ④ 빌드 전용 변수(BUILD_ONLY_NAMES — Cloudflare Workers Builds 의 Build variables, scripts/ci-run.mjs 만 읽는다)는
+//    런타임 코드가 참조하지 않는다: src/ 와 빌드 결과(dist/server · dist/client) 어디에도 그 이름이 없어야 한다.
+//    (값은 ci-run 이 단계 명령의 환경에서 빼므로 빌드가 볼 수 없다 — 이름이 보이면 누군가 런타임에서 읽으려 한 것이다.)
 // 값은 절대 출력하지 않는다 — 이름·파일·줄만 출력한다.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,6 +35,8 @@ const SECRET_NAMES = [
   'GOOGLE_CHAT_WEBHOOK_LINKEDIN',
   'LINKEDIN_INGEST_KEY',
   'GITHUB_BLOG_TOKEN',
+  // 빌드 전용 변수(Cloudflare Workers Builds 의 Build variables — scripts/ci-run.mjs 만 읽는다). 런타임 번들에 이름+값이 실리면 안 된다.
+  'CI_CHAT_WEBHOOK',
 ];
 const PUBLIC_ENV = new Set(['MODE', 'DEV', 'PROD', 'SSR', 'BASE_URL', 'SITE']);
 
@@ -104,6 +109,30 @@ function scanBundle(dir) {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+// ④ 빌드 전용 변수 이름 — src 에도 빌드 결과에도 없어야 한다
+const BUILD_ONLY_NAMES = ['CI_CHAT_WEBHOOK'];
+function buildOnlyHits(dir, exts) {
+  const hits = [];
+  for (const file of walk(dir, exts)) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const n of BUILD_ONLY_NAMES) if (text.includes(n)) hits.push({ name: n, file });
+  }
+  return hits;
+}
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vanam-secret-gate-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'a.js'), `const w = env.${BUILD_ONLY_NAMES[0]};\n`);
+    if (buildOnlyHits(tmp, ['.js']).length !== 1) failures.push('자가 시험: 빌드 전용 변수 이름 참조를 잡지 못했다');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+for (const h of buildOnlyHits(SRC, ['.ts', '.js', '.mjs', '.astro', '.json', '.md', '.mdoc'])) failures.push(`소스: ${rel(h.file)} — 빌드 전용 변수 ${h.name} 를 런타임 코드가 참조한다(scripts/ci-run.mjs 만 읽는다)`);
+for (const d of [DIST_SERVER, path.join(ROOT, 'dist', 'client')]) {
+  for (const h of buildOnlyHits(d, ['.mjs', '.js', '.html', '.json', '.txt', '.xml'])) failures.push(`빌드 결과: ${rel(h.file)} — 빌드 전용 변수 이름 ${h.name} 가 들어 있다`);
 }
 
 // ② 실행

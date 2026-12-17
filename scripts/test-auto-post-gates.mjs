@@ -32,7 +32,7 @@ import { loadBlogFiles, BASELINE_SLUGS, BLOG_DIR } from './lib/blog-baseline.mjs
 import * as L from '../src/lib/linkedin-ingest.js';
 import { buildTmRows, selectTmExamples, TM_MIN_ROWS, TM_K } from '../src/lib/linkedin-tm.js';
 import { blogSchema } from '../src/lib/blog-schema.js';
-import { contentGuardViolations, BUNDLE_SECRET_NAMES } from '../src/lib/source-guard.js';
+import { contentGuardViolations, BUNDLE_SECRET_NAMES, BUILD_ONLY_NAMES } from '../src/lib/source-guard.js';
 import { blogMetaDescription, blogPageTitle, MIN_DESC } from '../src/lib/blog-meta.js';
 import { toLinkedInEmbed, linkedInUrnOf } from '../src/lib/linkedin-embed.js';
 import { renderBlogMarkdown, canonicalSiteHref } from '../src/lib/blog-markdown.js';
@@ -122,6 +122,9 @@ ok('다음 요청: 표본 글은 모두 중복으로 잡힌다', samples.every((
   eq('번들 비밀값: 게이트 이름 목록 = 자동 게시 검사 이름 목록', [...BUNDLE_SECRET_NAMES].sort(), [...names].sort());
   const miss = names.filter((n) => !contentGuardViolations(`${n}: 'v1'`).length || !contentGuardViolations(`${n} ?? 'v1'`).length || !contentGuardViolations(JSON.stringify({ body: `${n}: "v1"` })).length);
   eq('번들 비밀값: 이름마다 NAME: \'값\' · NAME ?? \'값\' · JSON 안 "값" 을 잡는다', miss, []);
+  // ④ 빌드 전용 변수 이름은 src 어디에도(블로그 JSON 포함) 있으면 안 된다 — 이름만 있어도 커밋 전에 막는다
+  const buildOnly = [...(/const BUILD_ONLY_NAMES = \[([^\]]*)\]/.exec(src)?.[1] ?? '').matchAll(/'([A-Z0-9_]+)'/g)].map((m) => m[1]);
+  eq('빌드 전용 변수: 게이트 목록 = 자동 게시 검사 목록 · 이름만 있어도 막음', [[...BUILD_ONLY_NAMES].sort(), buildOnly.every((n) => contentGuardViolations(`see ${n} docs`).includes('build-only-name'))], [[...buildOnly].sort(), true]);
   // 이름만 적은 글은 이 항목에 걸리지 않는다(구글챗·메일 이름 일부는 이름만으로도 다른 항목에 걸린다 — 기존 기준 그대로)
   const shape = (t) => contentGuardViolations(t).includes('bundle-secret-shape');
   ok('번들 비밀값: 이름만 적은 글(빈 값 · 설명 문장)은 값 모양으로 보지 않는다', names.every((n) => !shape(`${n}: ''`) && !shape(`rotate the ${n} monthly`)));

@@ -74,3 +74,22 @@ export async function submitUrls(urls, { endpoint = process.env.INDEXNOW_ENDPOIN
   }
   return results;
 }
+
+/**
+ * 라이브가 이번 빌드인지 — 라이브 공개 기록(/sitemap-lastmod.json)이 이번 빌드의 공개 기록과 같아질 때까지 기다린다.
+ * indexnow-submit(전송 전)과 ci-run(배포 성공 알림 전)이 같은 기준을 쓴다. 네트워크·대기는 인자로 받는다(테스트).
+ * @param {{ want: string, url: string, attempts: number, intervalMs: number, getText: (u: string) => Promise<{ status: number, text: string }>, sleep: (ms: number) => Promise<unknown>, log: (s: string) => void }} o
+ *   want = canonJson(이번 빌드의 공개 기록)
+ * @returns {Promise<boolean>}
+ */
+export async function waitForLiveBuild({ want, url, attempts, intervalMs, getText, sleep, log }) {
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      const r = await getText(url);
+      if (r.status === 200 && canonJson(JSON.parse(r.text)) === want) { log(`라이브 공개 기록이 이번 빌드와 같다 (${i}번째 확인)`); return true; }
+      log(`라이브 공개 기록이 아직 이번 빌드와 다르다 (HTTP ${r.status}, ${i}/${attempts})`);
+    } catch (e) { log(`라이브 공개 기록 요청 실패 — ${e.message} (${i}/${attempts})`); }
+    if (i < attempts) await sleep(intervalMs);
+  }
+  return false;
+}

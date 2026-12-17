@@ -52,8 +52,11 @@ export const BUNDLE_SECRET_NAMES = [
   j(['ADMIN', 'PASSWORD']), j(['SESSION', 'SECRET']), j(['TURNSTILE', 'SECRET']),
   j(['PAYPAL', 'CLIENT', 'ID']), j(['PAYPAL', 'SECRET']), j(['PAYPAL', 'WEBHOOK', 'ID']),
   ...GMAIL_KEYS, ...PDF_KEYS, NOTIFY_KEY, CHAT_WEBHOOK_KEY, ALERT_KEY, LINKEDIN_CHAT_KEY,
-  j(['LINKEDIN', 'INGEST', 'KEY']), j(['GITHUB', 'BLOG', 'TOKEN']),
+  j(['LINKEDIN', 'INGEST', 'KEY']), j(['GITHUB', 'BLOG', 'TOKEN']), j(['CI', 'CHAT', 'WEBHOOK']),
 ];
+// 빌드 전용 변수 이름(scripts/check-secret-bundle.mjs ④ BUILD_ONLY_NAMES) — 그 게이트는 src/ 전체(블로그 JSON 포함)에서 이름만 보여도 실패한다.
+//   자동 게시 글에 이름이 들어가면 빌드가 멈추므로 커밋 전에 막는다(목록이 같은지는 scripts/test-auto-post-gates.mjs 가 본다).
+export const BUILD_ONLY_NAMES = [j(['CI', 'CHAT', 'WEBHOOK'])];
 const BUNDLE_SECRET_VALUE_RE = new RegExp(`(?:\\b|["'])(?:${BUNDLE_SECRET_NAMES.join('|')})["']?\\s*(?::|\\?\\?)\\s*\\\\?["'\`][^"'\`\\s]`);
 
 /**
@@ -77,5 +80,6 @@ export function contentGuardViolations(text) {
   if (s.includes(MAIL_LIVE) || s.includes(MAIL_TEST)) out.push('mail-mode-marker');
   if (SECRET_RES.some((re) => re.test(s))) out.push('secret-shape');
   if (BUNDLE_SECRET_VALUE_RE.test(s)) out.push('bundle-secret-shape');
+  if (BUILD_ONLY_NAMES.some((n) => s.includes(n))) out.push('build-only-name');
   return out;
 }
