@@ -13,7 +13,8 @@
 
 // 높이는 모든 글에 같은 고정값 — 화면 폭에 따라 두 값 중 하나(BlogPost.astro — CSS 사용자 정의 속성 + 미디어 쿼리, JS 없음):
 //   · 데스크톱(화면 ≥ EMBED_BREAKPOINT): 틀이 최대 폭 768px(본문 칸 max-w-3xl, iframe 766px)에 도달한 상태
-//     + 두 칸 구간(화면 ≥ EMBED_TWO_COL_BREAKPOINT): 상세 페이지 오른쪽 칸 — iframe 462px(화면 1024)~526px(화면 ≥1200)
+//     + 두 칸 구간(화면 ≥ EMBED_TWO_COL_BREAKPOINT): 상세 페이지 오른쪽 칸 — iframe 464px(화면 1024)~528px(화면 ≥1200)
+//       (12-17 틀 테두리를 없애 실측 때보다 2px 넓다 — 아래 실측 462~526px 와 같은 구간이고 768px 미만)
 //   · 모바일(화면 < EMBED_BREAKPOINT): 360px 화면(iframe 310px) 기준
 //   일반 글(사진 1장)이 카드 안 스크롤 없이 들어가는 높이다. 그보다 긴 글(리포스트·영상·링크 카드 등)은
 //   iframe 안에서 스크롤된다(scrolling·overflow 로 막지 않는다). 글마다 높이를 따로 두지 않는다.

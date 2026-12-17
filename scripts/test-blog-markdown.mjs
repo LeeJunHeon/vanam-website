@@ -7,6 +7,7 @@
 //   ④ 모든 글(자동 게시 포함)의 결과 HTML 에 마크다운 태그·허용 주소만 있고, 사이트 안 주소는 정식 주소(끝 슬래시)인지
 // 네트워크 없이 돈다.
 import { splitBaseline, loadBlogFiles } from './lib/blog-baseline.mjs';
+import { readFileSync } from 'node:fs';
 import { marked } from 'marked';
 import { renderBlogMarkdown, isSafeHref, escapeHtml, canonicalSiteHref } from '../src/lib/blog-markdown.js';
 
@@ -58,6 +59,12 @@ ok('javascript: 링크는 링크 없이 글자만', renderBlogMarkdown('[click](
 
 // ② 서식 유지
 ok('굵게', renderBlogMarkdown('**Day 1**') === '<p><strong>Day 1</strong></p>\n');
+// 문단 안 한 줄짜리 줄바꿈은 결과 HTML 에 \n 으로 남는다 — BlogPost.astro 의 .post-body p { white-space: pre-line } 이 이것을 화면 줄바꿈으로 보인다
+ok('줄바꿈: 문단 안 한 줄 줄바꿈은 \\n 그대로(태그를 넣지 않음) · 빈 줄은 문단 나눔', renderBlogMarkdown('🔹 소재: a\n🔹 공정: b\n\n다음 문단') === '<p>🔹 소재: a\n🔹 공정: b</p>\n<p>다음 문단</p>\n');
+{
+  const astro = readFileSync('src/components/pages/BlogPost.astro', 'utf8');
+  ok('줄바꿈: BlogPost.astro 의 .post-body p 에 white-space: pre-line', /\.post-body p \{[^}]*white-space: pre-line;[^}]*\}/.test(astro));
+}
 ok('https 링크 유지', renderBlogMarkdown('[a](https://example.com/x)') === '<p><a href="https://example.com/x">a</a></p>\n');
 // 사이트 안 주소 → 정식 주소(끝 슬래시, site-path.js canonicalPath) — check-internal-links 가 슬래시 없는 내부 링크로 빌드를 멈추지 않게
 ok('사이트 링크: 절대 주소·자동 링크·상대 경로 → 끝 슬래시', renderBlogMarkdown('[a](https://vanam.co.kr/x) https://www.vanam.co.kr/ko/blog/y?z=1 [b](/contact#inquiry)') === '<p><a href="https://vanam.co.kr/x/">a</a> <a href="https://www.vanam.co.kr/ko/blog/y/?z=1">https://www.vanam.co.kr/ko/blog/y?z=1</a> <a href="/contact/#inquiry">b</a></p>\n');

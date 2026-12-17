@@ -53,17 +53,21 @@ eq('기준 폭 = 최대 폭 768 + 본문 좌우 여백 48', [EMBED_MAX_WIDTH, EM
   // BlogPost.astro 의 미디어 쿼리 폭이 상수와 같아야 한다(Tailwind 클래스는 문자열 그대로 써야 해서 상수를 못 넣는다)
   const src = readFileSync('src/components/pages/BlogPost.astro', 'utf8');
   eq('BlogPost: min-[기준 폭]: 높이 전환', src.includes(`min-[${EMBED_BREAKPOINT}px]:h-(--embed-h-lg)`) && src.includes('h-(--embed-h)'), true);
-  eq('BlogPost: 틀 최대 폭 = 본문 칸 max-w-3xl · 안쪽 스크롤 막지 않음', [src.includes('w-full max-w-3xl overflow-hidden rounded-2xl'), /scrolling=/.test(src)], [true, false]);
+  eq('BlogPost: 틀 최대 폭 = 본문 칸 max-w-3xl · 안쪽 스크롤 막지 않음', [src.includes('w-full max-w-3xl overflow-hidden rounded-lg'), /scrolling=/.test(src)], [true, false]);
+  // 틀(2026-12-17): 카드 자체가 테두리·흰 배경·모서리 8px 를 가져 틀은 투명 · 모서리 8px(rounded-lg) — 두 겹 테두리·카드 아래 흰 여백 방지
+  const frame = /<div class="([^"]*overflow-hidden[^"]*)">\s*<iframe/.exec(src)?.[1] ?? '';
+  eq('BlogPost: 틀은 테두리·배경 없음 · overflow-hidden · rounded-lg(8px)', [/\bborder\b|border-|\bbg-/.test(frame), /\boverflow-hidden\b/.test(frame), /\brounded-lg\b/.test(frame)], [false, true, true]);
+  eq('BlogPost: iframe color-scheme: light(다크 모드에서 흰 바탕을 깔지 않게)', src.includes(';color-scheme:light`}'), true);
   eq('BlogPost: 글별 높이를 읽지 않고 고정 상수만 쓴다', [/d\.embedHeight/.test(src), src.includes('--embed-h:${EMBED_HEIGHT_MOBILE}px;--embed-h-lg:${EMBED_HEIGHT}px')], [false, true]);
   // 두 칸 배치(화면 ≥ EMBED_TWO_COL_BREAKPOINT): Tailwind lg 그대로(1024) · 같은 폭 두 칸 · 간격 48px · sticky 없음
   const css = readFileSync('src/styles/global.css', 'utf8');
   eq('두 칸 기준 폭 1024 = Tailwind lg(global.css 에서 바꾸지 않음)', [EMBED_TWO_COL_BREAKPOINT, /--breakpoint-lg\s*:/.test(css)], [1024, false]);
   eq('BlogPost: 두 칸 grid · 카드 윗변=제목 윗변(묶음 lg:mt-4 · 제목 lg:mt-0) · 틀/본문 lg:max-w-none · sticky 없음', [
     src.includes('lg:mt-4 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-12'),
-    src.includes('md:text-4xl lg:mt-0'), src.includes('post-body mt-10 max-w-3xl lg:max-w-none'), src.includes('bg-plate lg:mt-0 lg:max-w-none'), /sticky/.test(src.replace(/\{\/\*[\s\S]*?\*\/\}/g, '')),
+    src.includes('md:text-4xl lg:mt-0'), src.includes('post-body mt-10 max-w-3xl lg:max-w-none'), src.includes('rounded-lg lg:mt-0 lg:max-w-none'), /sticky/.test(src.replace(/\{\/\*[\s\S]*?\*\/\}/g, '')),
   ], [true, true, true, true, false]);
-  // 두 칸 구간 iframe 폭 = (내용 폭 1104 - 간격 48) / 2 - 테두리 2 = 526 — 768 미만이어야 큰 배치로 바뀌지 않는다
-  eq('두 칸 iframe 최대 폭 526 < 768', (1104 - 48) / 2 - 2, 526);
+  // 두 칸 구간 iframe 폭 = (내용 폭 1104 - 간격 48) / 2 = 528(틀 테두리 없음) — 768 미만이어야 큰 배치로 바뀌지 않는다
+  eq('두 칸 iframe 최대 폭 528 < 768', (1104 - 48) / 2, 528);
   const ks = readFileSync('keystatic.config.ts', 'utf8') + readFileSync('src/lib/blog-schema.js', 'utf8');
   eq('스키마·Keystatic 에 글별 높이 필드 없음', /embedHeight/.test(ks), false);
 }

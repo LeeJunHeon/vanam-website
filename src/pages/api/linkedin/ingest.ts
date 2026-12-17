@@ -40,7 +40,6 @@ import { sendChat } from '../../../lib/chat-send';
 import { blogSchema } from '../../../lib/blog-schema.js';
 import { blogPageTitle } from '../../../lib/blog-meta.js';
 import { contentGuardViolations } from '../../../lib/source-guard.js';
-import { chatThreadKey } from '../../../lib/chat-thread.js';
 import { pathExists, commitFiles, type SubCounter } from '../../../lib/linkedin-github';
 import { selectTmExamples } from '../../../lib/linkedin-tm.js';
 import {
@@ -487,11 +486,9 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
   // ── 알림(구글챗 'linkedin' 채널 — 시험 모드에서는 보내지 않는다) ──
   async function notify(p: { dry: boolean; published: Ready[]; failures: typeof failures; review: Ready[] }) {
     if (p.dry) return;
-    // 커밋한 실행이면 그 커밋의 스레드로 — Cloudflare 빌드 결과 알림(scripts/ci-run.mjs)이 같은 키로 답글을 단다(lib/chat-thread.js)
-    const threadKey = chatThreadKey(summary.commit);
     const send = async (text: string, ref: string) => {
       sub.n++; // 웹훅 대체 전송이 있으면 실제 fetch 는 더 많을 수 있다(최대 3곳)
-      const r = await sendChat(text, { tag: 'linkedin', ref, channel: 'linkedin', threadKey });
+      const r = await sendChat(text, { tag: 'linkedin', ref, channel: 'linkedin' });
       summary.notified.push({ ref, sent: r.sent, reason: r.reason });
       if (!r.sent) console.error(`[linkedin-ingest] 알림 전송 안 됨(${ref}): ${r.reason}`);
     };

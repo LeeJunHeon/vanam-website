@@ -19,7 +19,6 @@
 // ⚠️ 로그에는 태그·접수번호·결과(연결 오류면 오류 이름 — TimeoutError 등)·채널만 남긴다 — 본문(text: 이름·이메일·전화·문의 내용)·웹훅 주소·응답 본문은 남기지 않는다.
 import { env as cfEnv } from 'cloudflare:workers';
 import { chatChannelOf, chatTargets, chatDeliver } from './chat-channel.js';
-import { chatRequest } from './chat-thread.js';
 
 declare const __VANAM_CHAT_MODE__: string;
 
@@ -56,14 +55,13 @@ export function alertChannelConfigured(): boolean {
 /** error = 연결 오류일 때의 오류 이름(TimeoutError 등 — 로그용. 메시지·주소는 담지 않는다) */
 type PostResult = { sent: boolean; reason: 'http_error' | 'fetch_error' | 'ok'; status?: number; error?: string };
 
-/** 웹훅 한 곳으로 보낸다. 예외를 던지지 않는다. threadKey 가 있으면 그 스레드로(chat-thread.js — 없으면 지금과 같은 요청). */
-async function post(url: string, text: string, threadKey?: string | null): Promise<PostResult> {
+/** 웹훅 한 곳으로 보낸다. 예외를 던지지 않는다. */
+async function post(url: string, text: string): Promise<PostResult> {
   try {
-    const req = chatRequest(url, text, threadKey);
-    const res = await fetch(req.url, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-      body: req.body,
+      body: JSON.stringify({ text }),
     });
     if (!res.ok) return { sent: false, reason: 'http_error', status: res.status };
     return { sent: true, reason: 'ok', status: res.status };
@@ -78,9 +76,8 @@ async function post(url: string, text: string, threadKey?: string | null): Promi
  * @param opts.tag 로그 구분(inquiry·order·notify) · opts.ref 접수번호/주문번호(진단용, PII 아님)
  *             opts.channel 'main'(기본) | 'alert'(메일 오류 알림 — 별도 채팅방, 없거나 실패하면 기존 채팅방)
  *                          | 'linkedin'(LinkedIn 자동 게시 — 전용 채팅방, 없거나 실패하면 'alert' 순서)
- *             opts.threadKey 구글챗 스레드 키(chat-thread.js chatThreadKey — 빌드 결과 알림과 같은 스레드로 묶을 때)
  */
-export async function sendChat(text: string, opts: { tag: string; ref?: string; channel?: ChatChannel; threadKey?: string | null }): Promise<ChatResult> {
+export async function sendChat(text: string, opts: { tag: string; ref?: string; channel?: ChatChannel }): Promise<ChatResult> {
   const { tag, ref } = opts;
   const channel = chatChannelOf(opts.channel);
   if (!CHAT_ENABLED) {
@@ -95,7 +92,7 @@ export async function sendChat(text: string, opts: { tag: string; ref?: string; 
   }
 
   const r = await chatDeliver(targets, async (t) => {
-    const one = await post(t.url, text, opts.threadKey);
+    const one = await post(t.url, text);
     if (!one.sent) console.error(`[${tag}] webhook ${one.reason}`, ref ?? '', one.status ?? one.error ?? '', `channel=${t.channel}`);
     return one;
   });
