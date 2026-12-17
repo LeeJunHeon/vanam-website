@@ -5,7 +5,7 @@
 //   SEO 정공법의 골격: 본문·사진이 우리 도메인의 실제 HTML 로 렌더되어 색인된다.
 //   마크다운 → HTML 변환은 빌드 타임(marked)이라 클라이언트 비용 0.
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { showExcerptFor, blogMetaDescription } from '../../lib/blog-meta.js';
+import { showExcerptFor, blogMetaDescription, blogPageTitle } from '../../lib/blog-meta.js';
 import { localePath } from '../../lib/site-path.js';
 import { Image } from 'astro:assets';
 import type { ImageMetadata } from 'astro';
@@ -40,9 +40,8 @@ const gallery = (d.images ?? []).map((p: string) => thumbs[p]?.default).filter(B
 //   감사에서 EN 10건 초과 — 콘텐츠 원문·H1 불변, <title>/og:title 만 짧아진다.
 //   ⚠ 이 블록은 title·hero 선언 '뒤'에 있어야 한다. 앞이면 TDZ ReferenceError 로
 //     해당 페이지가 '빈 HTML + build Complete!' 가 된다(0253 개발 중 실측 — verify 가 잡음).
-const titleSuffix = isKo ? '반암(VanaM) 인사이트' : 'VanaM Insight';
-const withSuffix = `${title} | ${titleSuffix}`;
-const pageTitle = withSuffix.length <= 65 ? withSuffix : title;
+//   계산은 lib/blog-meta.js blogPageTitle 한 곳 — 자동 게시가 커밋 전에 같은 함수로 제목 중복을 피한다.
+const pageTitle = blogPageTitle(title, isKo);
 // 공유 카드 이미지 (0253): 썸네일이 있는 글만 개별 og:image — 없으면 사이트 기본(og.png)
 const ogImage = hero
   ? { url: new URL(hero.src, Astro.site).href, width: hero.width, height: hero.height, alt: title }

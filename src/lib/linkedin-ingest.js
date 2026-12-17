@@ -9,7 +9,7 @@
 // ⚠ .js 이고 순수 모듈만 import 한다 — node 테스트(scripts/test-linkedin-ingest.mjs)와 Worker 가 같은 함수를 쓴다.
 // ⚠ Workers Free 의 요청당 CPU 10ms — 여기 함수는 모두 글 몇 건·문자열 몇 KB 단위라 가볍다(정규식 한 번씩).
 import { linkedInUrnOf } from './linkedin-embed.js';
-import { blogMetaDescription, MIN_DESC } from './blog-meta.js';
+import { blogMetaDescription, blogPageTitle, MIN_DESC } from './blog-meta.js';
 
 // ── 상수 ─────────────────────────────────────────────────────────────────
 /** 반암(VanaM Inc.) LinkedIn 회사 페이지. 이 작성자의 글만 게시한다. */
@@ -162,6 +162,36 @@ export function isDuplicate(post, known) {
     if (Number.isFinite(k.ts) && Number.isFinite(post.ts) && Math.abs(k.ts - post.ts) <= DUP_WINDOW_MS) return k;
   }
   return null;
+}
+
+// ── 게시했는데 사이트에 반영되지 않은 글 ─────────────────────────────────
+// 2026-12-17: 자동 게시 커밋(2dc5007)의 Cloudflare 빌드가 실패해, 구글챗에는 "게시" 알림이 갔는데 사이트에는 글이 없었다(아무도 몰랐다).
+//   지금 배포된 Worker 의 빌드 때 글 목록(virtual:vanam-blog-index)은 그 배포를 만든 빌드의 글이다 — 빌드가 실패하면 옛 목록이 남는다.
+//   그래서 "D1 에 게시로 기록된 지 30분이 지났는데 빌드 때 목록에 slug 가 없다" = 배포에 반영되지 않았다(빌드 실패 가능).
+//   추가 요청·스키마 변경 없이 판정한다(페이지를 직접 받아 보는 방식은 글마다 하위 요청이 들고, 캐시·배포 전파 지연에 흔들린다).
+//   7일이 지난 기록은 보지 않는다(사람이 일부러 지운 글이 계속 알림이 되지 않게 — 그 전에는 매일 알린다).
+/** 게시 뒤 이 시간이 지나도 빌드 때 목록에 없으면 반영 안 됨으로 본다(Cloudflare 빌드 1~2분 + 여유). */
+export const UNDEPLOYED_MIN_AGE_MS = 30 * 60 * 1000;
+/** 이보다 오래된 게시 기록은 보지 않는다. */
+export const UNDEPLOYED_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+/**
+ * D1 기록 중 게시했는데 지금 배포에 없는 글.
+ * @param {{ urn: string, status: string, slug: string | null, updated_at?: string | null }[]} rows D1 linkedin_posts
+ * @param {Iterable<string>} deployedSlugs 빌드 때 글 목록의 slug
+ * @param {number} nowMs
+ * @returns {{ urn: string, slug: string, publishedAt: string, ageMin: number }[]}
+ */
+export function findUndeployed(rows, deployedSlugs, nowMs) {
+  const have = new Set(deployedSlugs);
+  const out = [];
+  for (const r of rows ?? []) {
+    if (r?.status !== 'published' || !r.slug || have.has(r.slug)) continue;
+    const t = Date.parse(String(r.updated_at ?? ''));
+    if (!Number.isFinite(t)) continue;
+    const age = nowMs - t;
+    if (age >= UNDEPLOYED_MIN_AGE_MS && age <= UNDEPLOYED_MAX_AGE_MS) out.push({ urn: r.urn, slug: r.slug, publishedAt: String(r.updated_at), ageMin: Math.floor(age / 60000) });
+  }
+  return out;
 }
 
 // ── LinkedIn little text format → 본문 ───────────────────────────────────
@@ -421,6 +451,8 @@ export function cleanTitle(t) {
     // 꺾쇠·제어 문자는 뺀다 — 제목은 JSON-LD <script> 안에도 들어간다(BlogPost·News). 출력 쪽도 이스케이프하지만 이중으로 막는다.
     .replace(/[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u2028\u2029]/g, '')
     .replace(/[\r\n]+/g, ' ')
+    // 세로줄(|)은 뺀다 — 블로그 <title> 은 "제목 | 접미사"라, 제목에 "| …"가 있으면 다른 글의 페이지 제목과 겹칠 수 있다(blogPageTitle)
+    .replace(/\|/g, ' ')
     .replace(/^[\s"'“”‘’「」『』]+|[\s"'“”‘’「」『』]+$/g, '')
     .replace(/\s#\S+/g, '')
     .replace(/\s+/g, ' ')
@@ -438,6 +470,23 @@ export function uniqueTitle(title, takenLower, suffix) {
   const base = `${title} — ${suffix}`;
   if (!takenLower.has(base.toLowerCase())) return base;
   for (let i = 2; i < 100; i++) { const t = `${base} (${i})`; if (!takenLower.has(t.toLowerCase())) return t; }
+  return `${base} (${Date.now()})`;
+}
+
+/**
+ * 제목 고르기 — 글 제목(대소문자 무시)도, 그 제목으로 만들어질 페이지 <title>(blogPageTitle)도 겹치지 않는 첫 후보.
+ *   후보: 그대로 → " — December 2026" → " — December 2026 (2)" … (uniqueTitle 과 같은 순서)
+ *   페이지 제목까지 보는 이유: "제목 | 접미사"가 65자를 넘으면 제목만 쓰므로, 긴 고유명사 제목을 EN·KO 에 똑같이 받으면
+ *   /blog/x 와 /ko/blog/x 의 <title> 이 같아져 빌드 게이트(check-page-titles ③)가 실패한다.
+ * @param {string} title @param {Set<string>} takenLower 소문자 글 제목 @param {Set<string>} takenPages 페이지 <title>(EN·KO 모두)
+ * @param {string} suffix @param {boolean} isKo
+ */
+export function pickTitle(title, takenLower, takenPages, suffix, isKo) {
+  const free = (t) => !takenLower.has(t.toLowerCase()) && !takenPages.has(blogPageTitle(t, isKo));
+  if (free(title)) return title;
+  const base = `${title} — ${suffix}`;
+  if (free(base)) return base;
+  for (let i = 2; i < 100; i++) { const t = `${base} (${i})`; if (free(t)) return t; }
   return `${base} (${Date.now()})`;
 }
 
@@ -620,6 +669,19 @@ export function normalizeForMatch(s) {
     .replace(/[\s ​-‍﻿]+/g, '')
     .toLowerCase();
 }
+/**
+ * 대조용 정리(원문 쪽) — 원문은 HTML 이 아니라 평문이다. 태그를 지우거나 엔티티를 풀지 않고 공백·대소문자만 맞춘다.
+ *   (2026-12-17 표본 점검: 원문의 "<b>"·"&amp;" 를 태그·엔티티로 처리하면, 그 글자를 이스케이프해 보여 주는 공개 임베드와
+ *    어긋나 body_differs 로 보류되다가 3회째 failed 가 됐다.) 페이지 쪽은 normalizeForMatch 그대로.
+ * @param {string} s
+ */
+export function normalizeTextForMatch(s) {
+  return String(s ?? '')
+    .normalize('NFC')
+    .replace(/hashtag\s*#/gi, '#')
+    .replace(/[\s ​-‍﻿]+/g, '')
+    .toLowerCase();
+}
 /** 대조 대상 페이지 HTML 의 최대 길이 — 넘는 부분은 보지 않는다(CPU 10ms 안). */
 export const EMBED_CHECK_MAX_HTML = 1_000_000;
 /**
@@ -644,7 +706,7 @@ export function classifyEmbedCheck(res, body) {
     if (/sign\s*in|log\s*in|login|sign\s*up|join linkedin|로그인/i.test(title)) return { result: 'blocked', reason: 'login_page' };
     return { result: 'mismatch', reason: 'not_vanam' };
   }
-  const key = normalizeForMatch(body).slice(0, 40);
+  const key = normalizeTextForMatch(body).slice(0, 40);
   if (key && !page.includes(key)) return { result: 'mismatch', reason: 'body_differs' };
   return { result: 'verified', reason: 'ok' };
 }

@@ -9,16 +9,14 @@
 //      번역 메모리 예시 전달 · messages 대체 경로의 추출 옵션 · AI 한도 초과 · 리포스트 · 금지 문자열 ·
 //      3회 실패 → failed · 동시 요청 표시
 // 네트워크·비밀값 없이 돈다.
-import { build } from 'esbuild';
-import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { readdirSync, readFileSync } from 'node:fs';
 import * as L from '../src/lib/linkedin-ingest.js';
 import { blogSchema } from '../src/lib/blog-schema.js';
 import { contentGuardViolations, WEBHOOK_HOST, CHAT_ON } from '../src/lib/source-guard.js';
-import { blogMetaDescription } from '../src/lib/blog-meta.js';
+import { blogMetaDescription, blogPageTitle } from '../src/lib/blog-meta.js';
 import * as TM from '../src/lib/linkedin-tm.js';
+import { loadBlogFiles, splitBaseline, BASELINE_SLUGS } from './lib/blog-baseline.mjs';
+import { loadIngest, fakeD1, KEY, idAt, post, embedHtml, aiGood } from './lib/ingest-harness.mjs';
 
 let total = 0, failed = 0;
 function eq(label, got, want) {
@@ -31,8 +29,14 @@ function eq(label, got, want) {
 const ok = (label, cond, detail) => eq(label + (detail && !cond ? ` — ${detail}` : ''), !!cond, true);
 
 // 실제 블로그 글(번역 메모리·회귀용) — astro.config.mjs 의 가상 모듈과 같은 입력
-const BLOG_FILES = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).sort().map((f) => ({ slug: f.slice(0, -5), data: JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8')) }));
+const BLOG_FILES = loadBlogFiles();
 const TM_ROWS = TM.buildTmRows(BLOG_FILES);
+// 사람이 검수한 기준 글 53편(scripts/lib/blog-baseline.mjs) — 사람 번역을 기준으로 삼는 회귀(언어·용어·번역 메모리 선택)는 이 글로만 본다.
+//   자동 게시 글은 번역 실패 시 원문을 그대로 넣거나 용어만 어긋난 채 게시될 수 있어(일부러 그렇게 한다), 전체 글로 보면
+//   자동 게시 커밋 하나로 Cloudflare 빌드가 실패한다(2026-12-17 2dc5007). 자동 게시가 보장하는 조건은 test-auto-post-gates.mjs 가 본다.
+const { baseline: BASE_FILES, missing: BASE_MISSING } = splitBaseline(BLOG_FILES);
+const BASE_ROWS = BASE_FILES.map((f) => ({ slug: f.slug, ...f.data }));
+const TM_BASE = TM.buildTmRows(BASE_FILES);
 // 실제 사례 — 운영 시험 2회에서 "박막" / "얇은 필름"으로 갈린 글(urn:li:share:7492381541113769985, 공개 임베드에서 읽은 원문)
 const REAL_SRC = `✨ Thin films, now just a few clicks away.
 
@@ -165,6 +169,16 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('slug: 겹치면 -2, -3', [L.uniqueSlug('a-b-c', new Set()), L.uniqueSlug('a-b-c', new Set(['a-b-c'])), L.uniqueSlug('a-b-c', new Set(['a-b-c', 'a-b-c-2']))], ['a-b-c', 'a-b-c-2', 'a-b-c-3']);
   eq('slug 형식(3~6단어 + 번호)', ['thank-you-selectusa', 'a-b-c-d-e-f', 'a-b-c-d-e-f-2', 'a-b', 'A-b-c', 'a--b-c'].map((s) => L.SLUG_RE.test(s)), [true, true, true, false, false, false]);
 }
+// 제목: 세로줄 제거 · 페이지 <title>(blogPageTitle)까지 겹치지 않게 고르기 — check-page-titles ③(사이트맵 <title> 중복 금지)
+{
+  eq('제목 정리: 세로줄(|) 제거', L.cleanTitle('SPIE Photonics West | VanaM'), 'SPIE Photonics West VanaM');
+  const long = 'SPIE Photonics West 2027 at Moscone Center San Francisco VanaM'; // 접미사를 붙이면 65자를 넘어 제목만 쓴다
+  const pages = new Set([blogPageTitle(long, false)]);
+  eq('제목 고르기: 글 제목은 새것이어도 페이지 <title> 이 겹치면 구분어', L.pickTitle(long, new Set(), pages, '2026년 12월', true), `${long} — 2026년 12월`);
+  eq('제목 고르기: 짧은 제목은 언어별 접미사가 달라 그대로', L.pickTitle('CES 2027', new Set(), new Set([blogPageTitle('CES 2027', false)]), '2026년 12월', true), 'CES 2027');
+  eq('제목 고르기: 글 제목 겹침(대소문자 무시) → 구분어 → (2)', [L.pickTitle('Hello', new Set(['hello']), new Set(), 'December 2026', false), L.pickTitle('Hello', new Set(['hello', 'hello — december 2026']), new Set(), 'December 2026', false)], ['Hello — December 2026', 'Hello — December 2026 (2)']);
+  eq('페이지 <title>: 65자 이하면 접미사 · 넘으면 제목만(BlogPost 와 같은 계산)', [blogPageTitle('New VanaM Website Launch', false), blogPageTitle('VanaM 신규 웹사이트 출시', true), blogPageTitle(long, false)], ['New VanaM Website Launch | VanaM Insight', 'VanaM 신규 웹사이트 출시 | 반암(VanaM) 인사이트', long]);
+}
 // 금지 문자열(check-chat-guard·check-mail-guard 와 같은 기준)
 {
   eq('금지: 평범한 글', contentGuardViolations('Visit booth 60643 at CES 2026 #VanaM https://vanam.co.kr'), []);
@@ -190,7 +204,7 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('스키마 통과', blogSchema.safeParse(obj).success, true);
   eq('스키마 거부(제목 없음 · url 형식)', [blogSchema.safeParse({ ...obj, title: undefined }).success, blogSchema.safeParse({ ...obj, url: 'nope' }).success], [false, false]);
   eq('직렬화: 2칸 들여쓰기 · 끝 줄바꿈 없음(기존 파일과 같음)', [L.serializePost({ a: 1 }), readFileSync('src/content/blog/ces-2025-day-1.json', 'utf8').endsWith('}')], ['{\n  "a": 1\n}', true]);
-  eq('기존 53편 모두 스키마 통과', readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).every((f) => blogSchema.safeParse(JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8'))).success), true);
+  eq('모든 블로그 글 스키마 통과(자동 게시 글 포함 — 커밋 전에 같은 스키마로 검사한다)', readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).every((f) => blogSchema.safeParse(JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8'))).success), true);
   eq('언어별 배치', [L.placeByLanguage({ srcLang: 'ko', source: '원문', translation: 'tr', titleEn: 'E', titleKo: 'K' }), L.placeByLanguage({ srcLang: 'en', source: 'src', translation: '번역', titleEn: 'E', titleKo: 'K' })],
     [{ body: 'tr', body_ko: '원문', title: 'E', title_ko: 'K' }, { body: 'src', body_ko: '번역', title: 'E', title_ko: 'K' }]);
 }
@@ -206,6 +220,9 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('대조: 차단됨 — 999 · 로그인 이동 · 로그인 화면 · 시간 초과 · 429',
     [c({ status: 999 }), c({ status: 200, finalUrl: 'https://www.linkedin.com/authwall?trk=x', html: '' }), c({ status: 200, html: page('<form>Sign in</form>', 'LinkedIn Login, Sign in | LinkedIn') }), c({ error: 'timeout' }), c({ status: 429 })].map((x) => `${x.result}:${x.reason}`),
     ['blocked:http_999', 'blocked:login_redirect', 'blocked:login_page', 'blocked:timeout', 'blocked:http_429']);
+  // 원문은 평문이다 — 원문의 "<b>"·"&amp;" 는 글자 그대로 대조한다(페이지는 그 글자를 이스케이프해 보여 준다). 예전에는 원문도 태그·엔티티로 처리해 어긋났다.
+  const htmlish = 'Big <b>news</b> & R&D <3 &amp; more at booth 12';
+  eq('대조: 원문의 HTML 처럼 보이는 글자 · 엔티티 모양은 글자 그대로(페이지 이스케이프와 맞음)', [c({ status: 200, html: page('<a>VanaM Inc.</a><p>Big &lt;b&gt;news&lt;/b&gt; &amp; R&amp;D &lt;3 &amp;amp; more at booth 12</p>') }, htmlish).result, c({ status: 200, html: page('<a>VanaM Inc.</a><p>Big <b>news</b> &amp; R&amp;D</p>') }, htmlish).result], ['verified', 'mismatch']);
   eq('대조: 빈 본문(리포스트)은 작성자만', c({ status: 200, html: good }, '').result, 'verified');
   // script 안의 "VanaM Inc." 만 있는 남의 글은 반암 글로 보지 않는다
   eq('대조: script 안의 이름은 무시', c({ status: 200, html: page('<p>Someone else</p>', 'Someone on LinkedIn') }).reason, 'not_vanam');
@@ -260,8 +277,9 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   const nounsKo = 'SPIE Photonics West, Moscone Center, AIM Photonics, Luminate NY, Rochester Institute of Technology 여러분, 샌프란시스코에서 멋진 한 주를 보내게 해 주셔서 감사드립니다!';
   eq('언어: 고유명사가 많은 영→한 번역 통과 · 원문 그대로는 실패', [C(nounsEn, nounsKo, 'en').ok, C(nounsEn, nounsEn, 'en').reason], [true, 'same']);
   eq('언어: 한→영 번역에 한글 이름(반암) 하나 남아도 통과', C('반암이 SPIE Photonics West 2026에서 박막 기술을 발표했습니다. 감사합니다!', 'VanaM (반암) presented its thin-film technology at SPIE Photonics West 2026. Thank you!', 'ko').ok, true);
-  // 회귀: 기존 53편의 (body, body_ko) 쌍 — 영→한(body → body_ko) · 한→영(body_ko → body) 모두 통과
-  const rows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).map((f) => ({ slug: f.slice(0, -5), ...JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8')) }));
+  // 회귀: 기준 53편의 (body, body_ko) 쌍 — 영→한(body → body_ko) · 한→영(body_ko → body) 모두 통과
+  eq('기준 글 53편이 모두 있다(회귀 범위가 조용히 줄지 않게)', [BASELINE_SLUGS.length, BASE_MISSING], [53, []]);
+  const rows = BASE_ROWS;
   const badEnKo = rows.filter((r) => !C(r.body, r.body_ko, 'en').ok).map((r) => r.slug);
   const badKoEn = rows.filter((r) => !C(r.body_ko, r.body, 'ko').ok).map((r) => r.slug);
   eq(`언어 회귀: 기존 ${rows.length}편 영→한(body → body_ko) 전부 통과`, badEnKo, []);
@@ -297,16 +315,19 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
 
 // 번역 메모리 — 새 글과 가장 비슷한 기존 글의 원문·번역 쌍(lib/linkedin-tm.js)
 {
-  const sel = (o) => TM.selectTmExamples(TM_ROWS, o);
+  const sel = (o) => TM.selectTmExamples(TM_BASE, o);
   eq('번역 메모리 토큰: 해시태그 · 3글자 이상 단어 · 숫자 2자리 이상 · 한글 두 글자 묶음 · URL 제외', TM.tmTokens('Thin-film at CES 2026 #ThinFilms 박막이 https://vanam.co.kr/x a 7'), ['#thinfilms', '2026', 'ces', 'film', 'thin', '막이', '박막']);
   eq('번역 메모리 대상: 둘 다 있고 서로 다름 · 리포스트 표준 문장 제외', [TM.isTmEligible({ body: 'a', body_ko: '가' }), TM.isTmEligible({ body: 'a b', body_ko: ' a  b ' }), TM.isTmEligible({ body: 'a', body_ko: '' }), TM.isTmEligible({ body: L.REPOST_BODY.en, body_ko: L.REPOST_BODY.ko }), TM.isTmEligible({ body: 'x', body_ko: L.REPOST_BODY.ko })], [true, false, false, false, false]);
   eq('번역 메모리 대상: 용어가 어긋난 쌍(얇은 필름 · 박막→film)은 넣지 않는다 — 자동 게시 글이 틀린 용어를 가르치지 않게', [TM.isTmEligible({ body: 'We make thin films.', body_ko: '저희는 얇은 필름을 만듭니다.' }), TM.isTmEligible({ body: 'We make films.', body_ko: '저희는 박막을 만듭니다.' }), TM.isTmEligible({ body: 'We make thin films.', body_ko: '저희는 박막을 만듭니다.' })], [false, false, true]);
   ok('번역 메모리: 빌드 하한(10편) 아래로 떨어지지 않는다', TM_ROWS.length >= TM.TM_MIN_ROWS && TM.TM_MIN_ROWS === 10);
   eq('번역 메모리: 행 목록이 없어도 오류 없이 빈 결과', TM.selectTmExamples(null, { source: REAL_SRC, srcLang: 'en' }), { examples: [], chars: 0, fallback: false });
-  eq('번역 메모리 행: 기존 53편 모두(같은 글·리포스트 표준 문장 없음) · 최근 글 먼저', [TM_ROWS.length, TM_ROWS.every((r, i) => !i || TM_ROWS[i - 1].date >= r.date)], [BLOG_FILES.length, true]);
+  eq('번역 메모리 행: 기준 53편 모두 들어간다 · 최근 글 먼저', [TM_BASE.length, TM_BASE.every((r, i) => !i || TM_BASE[i - 1].date >= r.date)], [53, true]);
+  // 전체 글(자동 게시 포함)의 번역 메모리 — 들어간 행은 모두 대상 조건을 지키고, 기준 글은 빠짐없이 들어 있다(자동 게시 글은 조건에 따라 빠질 수 있다)
+  const allBySlug = new Map(BLOG_FILES.map((f) => [f.slug, f.data]));
+  eq('번역 메모리 행(전체 글): 모두 대상 조건 통과 · 기준 글 53편 포함', [TM_ROWS.every((r) => TM.isTmEligible(allBySlug.get(r.slug))), TM_BASE.every((b) => TM_ROWS.some((r) => r.slug === b.slug))], [true, true]);
   // 같은 입력 → 같은 예시(행 순서를 뒤섞어도)
   const a = sel({ source: REAL_SRC, srcLang: 'en' });
-  const b = TM.selectTmExamples([...TM_ROWS].reverse(), { source: REAL_SRC, srcLang: 'en' });
+  const b = TM.selectTmExamples([...TM_BASE].reverse(), { source: REAL_SRC, srcLang: 'en' });
   eq('번역 메모리: 같은 입력이면 같은 예시(두 번 · 행 순서 뒤섞음)', [sel({ source: REAL_SRC, srcLang: 'en' }).examples.map((e) => e.slug), b.examples.map((e) => e.slug)], [a.examples.map((e) => e.slug), a.examples.map((e) => e.slug)]);
   eq('번역 메모리: 기본 k = 3 · 상한 6,000자', [a.examples.length, TM.TM_K, TM.TM_MAX_CHARS, a.chars <= TM.TM_MAX_CHARS], [3, 3, 6000, true]);
   // 실제 사례: 고른 예시 안에 thin film ↔ 박막 쌍이 있다
@@ -320,9 +341,9 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('번역 메모리: 상한보다 긴 글뿐이면 예시 없음', sel({ source: REAL_SRC, srcLang: 'en', maxChars: 10 }).examples, []);
   // 겹침 0 → 가장 최근 글 k편
   const none = sel({ source: '🎉🎉 Zzqxv!', srcLang: 'en' });
-  eq('번역 메모리: 겹침이 없으면 최근 글 3편', [none.fallback, none.examples.map((e) => e.slug)], [true, TM_ROWS.slice(0, 3).map((r) => r.slug)]);
+  eq('번역 메모리: 겹침이 없으면 최근 글 3편', [none.fallback, none.examples.map((e) => e.slug)], [true, TM_BASE.slice(0, 3).map((r) => r.slug)]);
   // 자기 자신 제외 — 번호 · slug
-  const me = TM_ROWS.find((r) => r.ids.length);
+  const me = TM_BASE.find((r) => r.ids.length);
   const withMe = sel({ source: me.en, srcLang: 'en' });
   ok('번역 메모리: 기존 글 원문을 넣으면 그 글이 1순위(점수 확인)', withMe.examples[0]?.slug === me.slug, withMe.examples[0]?.slug);
   eq('번역 메모리: 같은 번호 · 같은 slug 는 뺀다', [sel({ source: me.en, srcLang: 'en', excludeIds: me.ids }).examples.some((e) => e.slug === me.slug), sel({ source: me.en, srcLang: 'en', excludeSlugs: [me.slug] }).examples.some((e) => e.slug === me.slug)], [false, false]);
@@ -331,11 +352,11 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('번역 메모리: 한국어 원문 → KO 원문 · EN 번역 쌍', [koSel.examples[0]?.slug, koSel.examples[0]?.source, koSel.examples[0]?.translation], [me.slug, me.ko, me.en]);
   // 53편 회귀: 각 글을 새 글로 보고(자기 제외) 양방향 — 항상 3편 · 상한 안 · 자기 없음 · 최근 글 대체 없음
   const bad = [];
-  for (const lang of ['en', 'ko']) for (const r of TM_ROWS) {
+  for (const lang of ['en', 'ko']) for (const r of TM_BASE) {
     const x = sel({ source: lang === 'en' ? r.en : r.ko, srcLang: lang, excludeIds: r.ids, excludeSlugs: [r.slug] });
     if (x.examples.length !== TM.TM_K || x.chars > TM.TM_MAX_CHARS || x.examples.some((e) => e.slug === r.slug) || x.fallback) bad.push(`${lang}:${r.slug}`);
   }
-  eq(`번역 메모리 회귀: 기존 ${TM_ROWS.length}편 × 양방향 — 3편 · 6,000자 안 · 자기 제외 · 겹침 있음`, bad, []);
+  eq(`번역 메모리 회귀: 기준 ${TM_BASE.length}편 × 양방향 — 3편 · 6,000자 안 · 자기 제외 · 겹침 있음`, bad, []);
 }
 
 // 지시문 — 번역 메모리 예시가 번역 방향에 맞게 들어간다 · 문체 표본과 겹치지 않는다
@@ -371,8 +392,8 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('용어(한→영): 박막 → thin film 계열 필요', [T('반암의 박막 기술', "VanaM's thin-film technology", 'ko'), T('반암의 박막 기술', "VanaM's film technology", 'ko'), T('반암의 박막 기술', "VanaM's thin films", 'ko')], [true, false, true]);
   eq('용어: 번역이 안 됐으면 사유는 번역 안 됨 하나(용어 검사 안 함)', J(REAL_SRC, REAL_SRC, 'en').reasons, ['untranslated']);
   eq('용어만 어긋남 판정', [L.onlyTermsFailed({ reasons: ['terms'] }), L.onlyTermsFailed({ reasons: ['terms', 'numbers'] }), L.onlyTermsFailed({ reasons: [] })], [true, false, false]);
-  // 회귀: 기존 53편 (body, body_ko) 양방향 — 용어 검사 · 전체 판정(숫자·언어·용어) 모두 통과
-  const rows = BLOG_FILES.map((f) => ({ slug: f.slug, ...f.data }));
+  // 회귀: 기준 53편 (body, body_ko) 양방향 — 용어 검사 · 전체 판정(숫자·언어·용어) 모두 통과
+  const rows = BASE_ROWS;
   eq(`용어 회귀: 기존 ${rows.length}편 영→한 · 한→영 용어 통과`, [rows.filter((r) => !T(r.body, r.body_ko, 'en')).map((r) => r.slug), rows.filter((r) => !T(r.body_ko, r.body, 'ko')).map((r) => r.slug)], [[], []]);
   // 전체 판정에서도 용어·언어 사유는 하나도 없다(숫자 검사는 이번 변경 전과 같다 — 사람 번역이 "Day 1"→"첫째 날"처럼 옮긴 5편은 숫자 사유가 난다)
   const lt = (r, a, b, lang) => J(r[a], r[b], lang).reasons.filter((x) => x !== 'numbers');
@@ -386,126 +407,8 @@ const blogRows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json
   const d = JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8'));
   return { slug: f.slice(0, -5), title: d.title ?? '', title_ko: d.title_ko ?? '', url: d.url ?? '', linkedinUrl: d.linkedinUrl ?? '' };
 });
-const STUBS = [
-  [/^cloudflare:workers$/, `export const env = new Proxy({}, { get: (_, k) => globalThis.__li.env[k] });`],
-  [/^virtual:vanam-blog-index$/, `export default ${JSON.stringify(blogRows)};`],
-  // 번역 메모리 — astro.config.mjs 와 같은 함수(buildTmRows)로 실제 53편에서 만든다
-  [/^virtual:vanam-translation-memory$/, `export default ${JSON.stringify(TM_ROWS)};`],
-  [/\/lib\/db$/, `export async function db() { return globalThis.__li.db; }`],
-  [/\/lib\/rate-limit$/, `export async function rateLimit(db, bucket) { globalThis.__li.buckets.push(bucket); return globalThis.__li.rl; }
-    export async function rateRefund(db, bucket) { globalThis.__li.refunds.push(bucket); }
-    export function tooMany(s) { return new Response(JSON.stringify({ ok: false, error: 'rate_limited' }), { status: 429 }); }`],
-  [/\/lib\/chat-send$/, `export async function sendChat(text, opts) { globalThis.__li.chats.push({ text, ...opts }); return globalThis.__li.chatResult; }`],
-];
-const dir = mkdtempSync(join(tmpdir(), 'li-ingest-'));
-let API;
-try {
-  const out = join(dir, 'm.mjs');
-  await build({
-    stdin: { contents: `export { POST, ALL } from ${JSON.stringify(resolve('src/pages/api/linkedin/ingest.ts'))};`, resolveDir: process.cwd(), loader: 'ts' },
-    bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'silent',
-    plugins: [{
-      name: 'stubs',
-      setup(b) {
-        b.onResolve({ filter: /.*/ }, (a) => {
-          const hit = STUBS.findIndex(([re]) => re.test(a.path));
-          return hit >= 0 ? { path: String(hit), namespace: 'stub' } : undefined;
-        });
-        b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({ contents: STUBS[Number(a.path)][1], loader: 'js' }));
-      },
-    }],
-  });
-  API = await import(pathToFileURL(out).href);
-} finally {
-  rmSync(dir, { recursive: true, force: true });
-}
-
-// 가짜 D1 — linkedin_posts 한 표(이 API 가 쓰는 문장 4종만)
-function fakeD1(initial = []) {
-  const rows = new Map(initial.map((r) => [r.urn, { slug: null, title: null, title_ko: null, attempts: 0, last_error: null, commit_sha: null, ...r }]));
-  const log = [];
-  const exec = (sql, a, mode) => {
-    log.push(sql.trim().split(/\s+/).slice(0, 2).join(' '));
-    if (/^SELECT urn, ts_ms/.test(sql.trim())) return { results: [...rows.values()].map((r) => ({ ...r })) };
-    if (sql.includes("'processing'")) { // 처리 중 표시
-      const [urn, ts, now, stale] = a; const r = rows.get(urn);
-      if (!r) { rows.set(urn, { urn, ts_ms: ts, status: 'pending', slug: null, title: null, title_ko: null, attempts: 0, last_error: 'processing', updated_at: now }); return { urn }; }
-      if (r.status === 'pending' && (r.last_error == null || !['processing', 'committing'].includes(r.last_error) || r.updated_at < stale)) { r.last_error = 'processing'; r.updated_at = now; return { urn }; }
-      return null;
-    }
-    if (/^UPDATE linkedin_posts SET slug/.test(sql.trim())) { // 커밋 직전 표시
-      if (globalThis.__li.failMark) throw new Error('D1 down');
-      const [urn, slug, title, title_ko, now] = a; const r = rows.get(urn);
-      if (r) Object.assign(r, { slug, title, title_ko, last_error: 'committing', updated_at: now });
-      return null;
-    }
-    if (sql.includes('RETURNING attempts, status')) { // 실패 기록
-      const [urn, ts, status, inc, err, now, max] = a; const r = rows.get(urn);
-      if (!r) { const n = { urn, ts_ms: ts, status, attempts: inc, last_error: err, updated_at: now }; rows.set(urn, n); return { attempts: n.attempts, status: n.status }; }
-      r.attempts += inc; r.status = status === 'failed' || r.attempts >= max ? 'failed' : 'pending'; r.last_error = err; r.updated_at = now;
-      return { attempts: r.attempts, status: r.status };
-    }
-    if (sql.includes("'published'")) { // 게시 기록
-      if (globalThis.__li.failPublish > 0) { globalThis.__li.failPublish--; throw new Error('D1 down'); }
-      const [urn, ts, slug, title, title_ko, sha, now] = a; const r = rows.get(urn) ?? { urn, ts_ms: ts, attempts: 0 };
-      Object.assign(r, { status: 'published', slug, title, title_ko, commit_sha: sha ?? r.commit_sha ?? null, last_error: null, updated_at: now }); rows.set(urn, r);
-      return null;
-    }
-    throw new Error('unexpected SQL ' + sql.slice(0, 40));
-  };
-  const stmt = (sql, a = []) => ({ bind: (...b) => stmt(sql, b), all: async () => exec(sql, a, 'all'), first: async () => exec(sql, a, 'first'), run: async () => { exec(sql, a, 'run'); return {}; } });
-  return { prepare: (sql) => stmt(sql), rows, log };
-}
-
-const KEY = 'k'.repeat(40);
-const idAt = (iso, low = 1n) => String((BigInt(Date.parse(iso)) << 22n) | low);
-const post = (iso, text, extra = {}) => ({ id: `urn:li:share:${idAt(iso)}`, author: L.ORG_URN, commentary: text, visibility: 'PUBLIC', lifecycleState: 'PUBLISHED', ...extra });
-const embedHtml = (text) => `<html><head><title>VanaM Inc. on LinkedIn</title></head><body><a>VanaM Inc.</a><p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>')}</p></body></html>`;
-
-/**
- * 한 번 돌린다. o.embed(urn) → { status, html } | 'throw' · o.ai(callIndex, input) → 응답 | Error · o.gh(method, path, body, n) → 응답 덮기
- */
-async function run({ body, key = KEY, method = 'POST', dry = false, env = {}, d = fakeD1(), embed, ai, gh = () => null, rl = { ok: true, remaining: 1, retryAfterSec: 0 }, headerKey = KEY, rawBody, chatResult = { sent: true, reason: 'ok' }, failPublish = 0, failMark = false } = {}) {
-  const state = { env: { LINKEDIN_INGEST_KEY: key, GITHUB_BLOG_TOKEN: 'ghtoken', ...env }, db: d, chats: [], buckets: [], refunds: [], rl, aiCalls: [], ghCalls: [], embedCalls: [], chatResult, failPublish, failMark };
-  if (state.env.AI === undefined) state.env.AI = { run: async (model, input) => { state.aiCalls.push({ model, input }); const r = ai ? ai(state.aiCalls.length - 1, input) : null; if (r instanceof Error) throw r; return r; } };
-  globalThis.__li = state;
-  globalThis.fetch = async (url, init = {}) => {
-    const u = String(url);
-    if (u.startsWith('https://www.linkedin.com/embed/')) {
-      state.embedCalls.push(u);
-      const e = embed ? embed(u) : { status: 200, html: '' };
-      if (e === 'throw') { const err = new Error('t'); err.name = 'TimeoutError'; throw err; }
-      // Response 는 200~599 만 받는다 — LinkedIn 의 999 는 비슷한 모양의 객체로 흉내 낸다
-      if (e.status < 200 || e.status > 599) return { status: e.status, ok: false, url: u, body: null, text: async () => '' };
-      const res = new Response(e.html ?? '', { status: e.status });
-      Object.defineProperty(res, 'url', { value: e.finalUrl ?? u });
-      return res;
-    }
-    if (u.startsWith('https://api.github.com/')) {
-      const m = (init.method ?? 'GET').toUpperCase(); const path = u.replace('https://api.github.com/repos/LeeJunHeon/vanam-website', '');
-      const b = init.body ? JSON.parse(init.body) : undefined;
-      state.ghCalls.push({ m, path, b, auth: init.headers?.Authorization, ua: init.headers?.['User-Agent'] });
-      const o = gh(m, path, b, state.ghCalls.filter((c) => c.m === m && c.path === path).length);
-      if (o === 'throw') { const err = new Error('t'); err.name = 'TimeoutError'; throw err; }
-      if (o) return new Response(JSON.stringify(o.body ?? {}), { status: o.status });
-      if (m === 'GET' && path.startsWith('/contents/')) return new Response('{}', { status: 404 });
-      if (m === 'POST' && path === '/git/blobs') return new Response(JSON.stringify({ sha: `blob${state.ghCalls.length}` }), { status: 201 });
-      if (m === 'GET' && path === '/git/ref/heads/main') return new Response(JSON.stringify({ object: { sha: 'head1' } }), { status: 200 });
-      if (m === 'GET' && path.startsWith('/git/commits/')) return new Response(JSON.stringify({ tree: { sha: 'tree0' } }), { status: 200 });
-      if (m === 'POST' && path === '/git/trees') return new Response(JSON.stringify({ sha: 'tree1' }), { status: 201 });
-      if (m === 'POST' && path === '/git/commits') return new Response(JSON.stringify({ sha: 'commit1' }), { status: 201 });
-      if (m === 'PATCH' && path === '/git/refs/heads/main') return new Response(JSON.stringify({ object: { sha: b.sha } }), { status: 200 });
-      return new Response('{}', { status: 500 });
-    }
-    throw new Error('unexpected fetch ' + u);
-  };
-  const headers = { 'Content-Type': 'application/json', ...(headerKey != null ? { 'X-Ingest-Key': headerKey } : {}) };
-  const req = new Request(`https://vanam.co.kr/api/linkedin/ingest${dry ? '?dry=1' : ''}`, { method, headers, body: method === 'POST' ? (rawBody ?? JSON.stringify(body ?? { posts: [] })) : undefined });
-  const res = method === 'POST' ? await API.POST({ request: req }) : await API.ALL({ request: req });
-  let out = null; try { out = await res.json(); } catch { /* 빈 응답 */ }
-  return { status: res.status, out, state, d };
-}
-const aiGood = (title_en, title_ko, translation) => () => ({ output: [{ type: 'message', content: [{ type: 'output_text', text: '```json\n' + JSON.stringify({ title_en, title_ko, translation }) + '\n```' }] }] });
+// 하네스(실제 ingest.ts 를 esbuild 로 묶고 바깥만 가짜로) — scripts/lib/ingest-harness.mjs. 번역 메모리는 astro.config.mjs 와 같은 함수(buildTmRows)로 만든 TM_ROWS.
+const { run } = await loadIngest({ blogRows, tmRows: TM_ROWS });
 
 // 인증·형식
 {
@@ -845,10 +748,37 @@ const aiGood = (title_en, title_ko, translation) => () => ({ output: [{ type: 'm
   ok('대체 경로: 잘린 답(finish_reason length)은 로그에 원인을 남긴다', warns.some((w) => w.includes('max_tokens(8192)에서 잘림')), JSON.stringify(warns));
   eq('대체 경로: Responses 요청엔 추출 옵션 없음 · messages 요청엔 temperature·seed·max_tokens · 번역 메모리 지시문 그대로', [c0?.temperature, Array.isArray(c1?.messages), c1?.temperature, c1?.seed, c1?.max_tokens, c1?.messages?.[0]?.content === c0?.instructions, fb.out.drafts?.[0]?.needsReview], [undefined, true, 0.2, 20261217, 8192, true, false]);
   // 한국어 원문 → 지시문 예시가 KO → EN
-  const kr = TM_ROWS.find((x) => x.ids.length).ko.replace(/\d+/g, '') + '\n\n반암 소식입니다.';
+  const kr = TM_BASE.find((x) => x.ids.length).ko.replace(/\d+/g, '') + '\n\n반암 소식입니다.';
   const krr = await run({ dry: true, body: [post('2026-12-17T04:00:00Z', kr)], embed: () => ({ status: 200, html: embedHtml(kr) }), ai: aiGood('VanaM News Update Today', '반암 소식', 'VanaM news.') });
   const kins = krr.state.aiCalls[0]?.input?.instructions ?? '';
   ok('흐름(한국어 원문): 예시가 KO 원문 → EN 번역', kins.includes('[Example 1 — Korean original]') && kins.indexOf('[Example 1 — Korean original]') < kins.indexOf('[Example 1 — English translation]') && !kins.includes('English original'));
+}
+
+// 게시했는데 사이트에 반영되지 않은 글(조용한 실패 감지) — 2026-12-17 2dc5007: 빌드 실패로 게시 알림만 가고 사이트에 없었다
+{
+  const now = Date.parse('2026-12-17T06:00:00Z');
+  const ago = (min) => new Date(now - min * 60000).toISOString();
+  const deployed = blogRows.map((r) => r.slug);
+  const rows = [
+    { urn: 'urn:li:share:1', status: 'published', slug: 'not-deployed-yet', updated_at: ago(31) },
+    { urn: 'urn:li:share:2', status: 'published', slug: 'too-fresh', updated_at: ago(29) },
+    { urn: 'urn:li:share:3', status: 'published', slug: 'very-old', updated_at: ago(7 * 24 * 60 + 1) },
+    { urn: 'urn:li:share:4', status: 'published', slug: deployed[0], updated_at: ago(120) },
+    { urn: 'urn:li:share:5', status: 'pending', slug: 'pending-one', updated_at: ago(120) },
+    { urn: 'urn:li:share:6', status: 'published', slug: 'bad-time', updated_at: 'x' },
+  ];
+  eq('반영 안 됨: 게시 30분 뒤 ~ 7일 안 · 배포 목록에 없는 게시 글만', L.findUndeployed(rows, deployed, now).map((u) => [u.slug, u.ageMin]), [['not-deployed-yet', 31]]);
+  // 흐름: 처리할 글이 없어도 실제 실행이면 알린다 · 시험 모드는 응답에만
+  const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  const mk = () => fakeD1([{ urn: 'urn:li:share:7538000000000000001', ts_ms: 1, status: 'published', slug: 'ghost-post-not-built', title: 'Ghost', title_ko: '유령', updated_at: old }]);
+  const real = await run({ d: mk(), body: [] });
+  const msg = real.state.chats.find((c) => c.ref === 'undeployed')?.text ?? '';
+  eq('반영 안 됨(실제): 응답 undeployed · 알림 1건', [real.out.undeployed.map((u) => u.slug), real.state.chats.length, real.out.notified.map((n) => n.ref)], [['ghost-post-not-built'], 1, ['undeployed']]);
+  ok('반영 안 됨(실제): 알림 문구 — 빌드 실패 가능 · slug · 원문 주소', msg.includes('게시했지만 사이트에 반영되지 않음 — 1건 (빌드 실패 가능)') && msg.includes('ghost-post-not-built') && msg.includes('https://www.linkedin.com/feed/update/urn:li:share:7538000000000000001/'), msg);
+  const dry = await run({ d: mk(), body: [], dry: true });
+  eq('반영 안 됨(시험 모드): 응답에만 담고 알림은 보내지 않는다', [dry.out.undeployed.map((u) => u.slug), dry.state.chats.length], [['ghost-post-not-built'], 0]);
+  const fine = await run({ d: fakeD1([{ urn: 'urn:li:share:7538000000000000002', ts_ms: 1, status: 'published', slug: blogRows[0].slug, updated_at: old }]), body: [] });
+  eq('반영 안 됨: 배포 목록에 있으면 알림 없음', [fine.out.undeployed, fine.state.chats.length], [[], 0]);
 }
 
 // JSON-LD 출력 이스케이프

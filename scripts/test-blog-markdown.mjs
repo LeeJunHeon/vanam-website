@@ -3,11 +3,12 @@
 //   BlogPost.astro 는 본문을 set:html 로 넣는다. 그 문자열을 만드는 유일한 함수가 renderBlogMarkdown 이다.
 //   ① 공격 문자열이 태그·속성으로 해석되지 않고 글자로만 나오는지
 //   ② 마크다운 서식(굵게·링크·목록·제목·줄바꿈)은 그대로인지
-//   ③ 실제 블로그 JSON 53편(EN·KO)의 결과가 marked 기본 변환과 한 글자도 다르지 않은지(기존 화면 불변)
+//   ③ 사람이 검수한 기준 글 53편(EN·KO)의 결과가 marked 기본 변환과 한 글자도 다르지 않은지(기존 화면 불변)
+//   ④ 모든 글(자동 게시 포함)의 결과 HTML 에 마크다운 태그·허용 주소만 있고, 사이트 안 주소는 정식 주소(끝 슬래시)인지
 // 네트워크 없이 돈다.
-import { readFileSync, readdirSync } from 'node:fs';
+import { splitBaseline, loadBlogFiles } from './lib/blog-baseline.mjs';
 import { marked } from 'marked';
-import { renderBlogMarkdown, isSafeHref, escapeHtml } from '../src/lib/blog-markdown.js';
+import { renderBlogMarkdown, isSafeHref, escapeHtml, canonicalSiteHref } from '../src/lib/blog-markdown.js';
 
 let total = 0, failed = 0;
 function ok(label, cond, detail = '') {
@@ -57,7 +58,10 @@ ok('javascript: 링크는 링크 없이 글자만', renderBlogMarkdown('[click](
 
 // ② 서식 유지
 ok('굵게', renderBlogMarkdown('**Day 1**') === '<p><strong>Day 1</strong></p>\n');
-ok('https 링크 유지', renderBlogMarkdown('[a](https://vanam.co.kr/x)') === '<p><a href="https://vanam.co.kr/x">a</a></p>\n');
+ok('https 링크 유지', renderBlogMarkdown('[a](https://example.com/x)') === '<p><a href="https://example.com/x">a</a></p>\n');
+// 사이트 안 주소 → 정식 주소(끝 슬래시, site-path.js canonicalPath) — check-internal-links 가 슬래시 없는 내부 링크로 빌드를 멈추지 않게
+ok('사이트 링크: 절대 주소·자동 링크·상대 경로 → 끝 슬래시', renderBlogMarkdown('[a](https://vanam.co.kr/x) https://www.vanam.co.kr/ko/blog/y?z=1 [b](/contact#inquiry)') === '<p><a href="https://vanam.co.kr/x/">a</a> <a href="https://www.vanam.co.kr/ko/blog/y/?z=1">https://www.vanam.co.kr/ko/blog/y?z=1</a> <a href="/contact/#inquiry">b</a></p>\n');
+ok('사이트 링크: 서버 경로·파일·첫 화면·외부 주소는 그대로', renderBlogMarkdown('[a](/order/lookup) [b](/llms.txt) [c](https://vanam.co.kr) [d](https://vanam.co.kr.evil.com/x)') === '<p><a href="/order/lookup">a</a> <a href="/llms.txt">b</a> <a href="https://vanam.co.kr">c</a> <a href="https://vanam.co.kr.evil.com/x">d</a></p>\n');
 ok('mailto·상대 경로 유지', isSafeHref('mailto:a@b.c') && isSafeHref('/ko/news/') && isSafeHref('#top') && isSafeHref('./a') && isSafeHref('a/b:c'));
 ok('위험 스킴 거부', !isSafeHref('javascript:x') && !isSafeHref(' javascript:x') && !isSafeHref('data:x') && !isSafeHref('vbscript:x') && !isSafeHref(''));
 ok('엔티티로 숨긴 스킴 거부', !isSafeHref('&#106;avascript:x') && !isSafeHref('javascript&colon;x') && !isSafeHref('javascript&#58;x') && !isSafeHref('a&#47;b'));
@@ -67,17 +71,46 @@ ok('& 는 한 번만 이스케이프', renderBlogMarkdown('R&D') === '<p>R&amp;D
 ok('escapeHtml', escapeHtml(`<a href="x">'&`) === '&lt;a href=&quot;x&quot;&gt;&#39;&amp;');
 ok('빈 값', renderBlogMarkdown('') === '' && renderBlogMarkdown(undefined) === '' && renderBlogMarkdown(null) === '');
 
-// ③ 기존 글 불변
-const dir = 'src/content/blog';
+// ③ 기존 글 불변 — 사람이 검수한 기준 글(53편, scripts/lib/blog-baseline.mjs)은 marked 기본 변환과 한 글자도 다르지 않다.
+//   자동 게시 글은 원문에 "<b>"·"<3"·javascript: 링크가 그대로 올 수 있고, 그때 안전 변환이 marked 와 다른 것이 정상이다
+//   (2026-12-17 표본 점검). 그래서 ③ 은 기준 글로 한정하고, 모든 글에는 ④ 안전 불변식을 건다.
+const { baseline, missing } = splitBaseline(loadBlogFiles());
+ok('기준 글이 모두 있다(회귀 범위가 조용히 줄지 않게)', missing.length === 0, missing.join(', '));
 let posts = 0;
-for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
-  const d = JSON.parse(readFileSync(`${dir}/${f}`, 'utf8'));
+for (const { slug, data: d } of baseline) {
   for (const k of ['body', 'body_ko']) {
     if (!d[k]) continue;
     posts++;
     const a = renderBlogMarkdown(d[k]);
     const b = marked.parse(d[k]);
-    ok(`${f} ${k}: 기존 변환과 같다`, a === b, a === b ? '' : `차이 시작: ${[...a].findIndex((c, i) => c !== b[i])}`);
+    ok(`${slug}.json ${k}: 기존 변환과 같다`, a === b, a === b ? '' : `차이 시작: ${[...a].findIndex((c, i) => c !== b[i])}`);
+  }
+}
+
+// ④ 모든 글(자동 게시 포함) — 결과 HTML 에 마크다운이 만드는 태그만 있고, on* 속성이 없고, 링크·그림 주소는 허용 주소뿐이다.
+const MD_TAGS = new Set(['p', 'a', 'strong', 'em', 'del', 'code', 'pre', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'hr', 'br', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input']);
+/** @param {string} html */
+function unsafeParts(html) {
+  const bad = [];
+  for (const m of html.matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)([^>]*)>/g)) {
+    const [, name, attrs] = m;
+    if (!MD_TAGS.has(name.toLowerCase())) bad.push(`태그 ${name}`);
+    if (/\son[a-z]+\s*=/i.test(attrs)) bad.push(`on* 속성 ${name}`);
+    for (const a of attrs.matchAll(/\s(href|src)="([^"]*)"/g)) {
+      if (!isSafeHref(a[2])) bad.push(`${a[1]}=${a[2]}`);
+      else if (canonicalSiteHref(a[2].replace(/&amp;/g, '&')) !== a[2].replace(/&amp;/g, '&')) bad.push(`정식 주소 아님 ${a[1]}=${a[2]}`);
+    }
+  }
+  return bad;
+}
+ok('④ 불변식 자체 확인: 원시 태그·위험 링크·슬래시 없는 사이트 주소는 잡는다', unsafeParts('<p><script>x</script><a href="javascript:x">y</a><img src="x" onerror="y"><a href="/technology">t</a></p>').length === 5);
+let all = 0;
+for (const { slug, data: d } of loadBlogFiles()) {
+  for (const k of ['body', 'body_ko']) {
+    if (!d[k]) continue;
+    all++;
+    const bad = unsafeParts(renderBlogMarkdown(d[k]));
+    ok(`${slug}.json ${k}: 마크다운 태그·허용 주소만`, bad.length === 0, bad.join(', '));
   }
 }
 
@@ -85,4 +118,4 @@ if (failed) {
   console.error(`\n블로그 본문 HTML 안전성 테스트 실패 — ${failed}/${total}건.`);
   process.exit(1);
 }
-console.log(`✓ 블로그 본문 HTML 안전성 — ${total}건 통과 (공격 문자열 ${ATTACKS.length}종 글자로만 · 서식 유지 · 기존 본문 ${posts}개 결과 동일)`);
+console.log(`✓ 블로그 본문 HTML 안전성 — ${total}건 통과 (공격 문자열 ${ATTACKS.length}종 글자로만 · 서식 유지 · 기준 본문 ${posts}개 결과 동일 · 전체 본문 ${all}개 안전)`);

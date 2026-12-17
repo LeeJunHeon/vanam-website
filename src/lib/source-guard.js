@@ -43,6 +43,19 @@ export const SECRET_RES = [
   new RegExp(`\\b(?:${[...GMAIL_KEYS, ...PDF_KEYS, NOTIFY_KEY].join('|')})["']?\\s*:\\s*["'\`][^"'\`\\s]+["'\`]`),
 ];
 
+// 번들 비밀값 모양(scripts/check-secret-bundle.mjs ②) — 블로그 본문은 번역 메모리·글 목록으로 Worker 번들(dist/server)에도 들어간다.
+//   그 게이트는 비밀값 이름 바로 뒤에 값이 붙은 모양(NAME: '값' · NAME ?? '값')을 dist/server 전체에서 찾는다. 자동 게시 글에
+//   그런 글자가 있으면 배포 빌드가 실패하므로 커밋 전에 같은 이름으로 막는다. 이름 목록은 그 게이트의 SECRET_NAMES 와 같아야 한다
+//   (scripts/test-auto-post-gates.mjs 가 그 파일에서 목록을 읽어 하나씩 확인한다). 번들러가 따옴표를 바꿔 실을 수 있어
+//   글 파일(JSON)의 \" 도 따옴표로 본다(더 엄격하게).
+export const BUNDLE_SECRET_NAMES = [
+  j(['ADMIN', 'PASSWORD']), j(['SESSION', 'SECRET']), j(['TURNSTILE', 'SECRET']),
+  j(['PAYPAL', 'CLIENT', 'ID']), j(['PAYPAL', 'SECRET']), j(['PAYPAL', 'WEBHOOK', 'ID']),
+  ...GMAIL_KEYS, ...PDF_KEYS, NOTIFY_KEY, CHAT_WEBHOOK_KEY, ALERT_KEY, LINKEDIN_CHAT_KEY,
+  j(['LINKEDIN', 'INGEST', 'KEY']), j(['GITHUB', 'BLOG', 'TOKEN']),
+];
+const BUNDLE_SECRET_VALUE_RE = new RegExp(`(?:\\b|["'])(?:${BUNDLE_SECRET_NAMES.join('|')})["']?\\s*(?::|\\?\\?)\\s*\\\\?["'\`][^"'\`\\s]`);
+
 /**
  * 권한 없는 파일(블로그 JSON 등)에 있으면 안 되는 문자열 검사 — 두 게이트가 "그 파일 말고는 어디에도 없어야 한다"고 보는 항목 전부.
  * 걸린 항목의 이름만 돌려준다(걸린 글자 자체는 돌려주지 않는다 — 로그·알림에 비밀값이 실리지 않게).
@@ -63,5 +76,6 @@ export function contentGuardViolations(text) {
   if (s.includes(MAIL_DEFINE)) out.push('mail-mode-define');
   if (s.includes(MAIL_LIVE) || s.includes(MAIL_TEST)) out.push('mail-mode-marker');
   if (SECRET_RES.some((re) => re.test(s))) out.push('secret-shape');
+  if (BUNDLE_SECRET_VALUE_RE.test(s)) out.push('bundle-secret-shape');
   return out;
 }

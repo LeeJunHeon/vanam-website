@@ -9,10 +9,14 @@
 //   · 링크·이미지 주소는 http(s)·mailto·사이트 안 경로(/, #, ./)만 허용한다. 그 밖(javascript:, data:, vbscript: …)은
 //     링크를 빼고 글자만 남긴다.
 //   · 그 밖의 텍스트 이스케이프는 marked 기본 동작(& < > " ' → 엔티티)을 그대로 쓴다.
+//   · 사이트 안을 가리키는 링크·이미지 주소(/technology, https://vanam.co.kr/technology)는 정식 주소(끝 슬래시)로 바꾼다 —
+//     src/lib/site-path.js 의 canonicalPath, scripts/check-internal-links.mjs 와 같은 규칙. 자동 게시 글의 원문에 슬래시 없는
+//     사이트 주소가 있으면 그 게이트가 Cloudflare 빌드를 실패시킨다(2026-12-17 점검). 기존 글에는 그런 주소가 없어 결과가 같다.
 //
-// ⚠ .js 이고 marked 만 import 한다 — node 테스트(scripts/test-blog-markdown.mjs)가 빌드 없이 확인한다.
+// ⚠ .js 이고 marked · site-path.js(의존성 없는 .js)만 import 한다 — node 테스트(scripts/test-blog-markdown.mjs)가 빌드 없이 확인한다.
 // ⚠ 전역 marked 설정을 바꾸지 않도록 별도 인스턴스(new Marked)를 쓴다.
 import { Marked } from 'marked';
+import { canonicalPath } from './site-path.js';
 
 /** HTML 특수문자 이스케이프 — 글자로만 보이게. @param {string} s */
 export function escapeHtml(s) {
@@ -47,11 +51,24 @@ export function isSafeHref(href) {
   return cut !== -1 && cut < colon;
 }
 
+const SITE_RE = /^(https?:\/\/(?:www\.)?vanam\.co\.kr)(\/[^]*)?$/i;
+/**
+ * 사이트 안 주소면 경로를 정식 주소로(끝 슬래시). 절대 주소는 그대로 절대 주소로 두고 경로만 고친다. 그 밖은 그대로.
+ * @param {string} href
+ */
+export function canonicalSiteHref(href) {
+  if (typeof href !== 'string') return href;
+  const m = SITE_RE.exec(href);
+  if (m) return m[2] ? m[1] + canonicalPath(m[2]) : href;
+  return canonicalPath(href);
+}
+
 const md = new Marked();
 md.use({
   walkTokens(token) {
     // 원시 HTML 토큰(블록·인라인 모두 type 'html') — 렌더러가 token.text 를 그대로 내보내므로 미리 이스케이프한다.
     if (token.type === 'html') token.text = escapeHtml(token.text);
+    if ((token.type === 'link' || token.type === 'image') && typeof token.href === 'string') token.href = canonicalSiteHref(token.href);
   },
   renderer: {
     link(token) {

@@ -27,7 +27,8 @@
 //   ref 갱신 응답이 끊겨도 main 을 다시 읽어 우리 커밋이면 성공으로 본다(lib/linkedin-github.ts).
 // 시도 횟수(3회면 failed)는 글 자체의 문제(LinkedIn 불일치·AI 오류·스키마 등)만 센다 — AI 무료 한도·GitHub 토큰/장애·D1 장애는 세지 않는다.
 //
-// 하위 요청(외부 fetch) 예산 — 요청당 50개 이하: LinkedIn 대조 3 + GitHub 경로 확인 3~9 + 커밋(파일 3 + 5, 충돌 재시도 +5) + 구글챗 최대 9 ≈ 최대 34.
+// 하위 요청(외부 fetch) 예산 — 요청당 50개 이하: LinkedIn 대조 3 + GitHub 경로 확인 3~9 + 커밋(파일 3 + 5, 충돌 재시도 +5) + 구글챗 최대 9
+//   + 반영 안 됨 알림 1번(웹훅 대체 포함 최대 3) ≈ 최대 37.
 //   D1·Workers AI 는 바인딩 호출이다. 응답의 subrequests 에 실제 외부 fetch 수를 담는다.
 import type { APIRoute } from 'astro';
 import { env as cfEnv } from 'cloudflare:workers';
@@ -37,14 +38,15 @@ import { db, type D1 } from '../../../lib/db';
 import { rateLimit, rateRefund, tooMany } from '../../../lib/rate-limit';
 import { sendChat } from '../../../lib/chat-send';
 import { blogSchema } from '../../../lib/blog-schema.js';
+import { blogPageTitle } from '../../../lib/blog-meta.js';
 import { contentGuardViolations } from '../../../lib/source-guard.js';
 import { pathExists, commitFiles, type SubCounter } from '../../../lib/linkedin-github';
 import { selectTmExamples } from '../../../lib/linkedin-tm.js';
 import {
   MIN_INGEST_KEY_LEN, BODY_LIMIT, MAX_PER_REQUEST, MAX_ATTEMPTS, AI_MODEL, SLUG_RE, REPOST_BODY,
-  timingSafeEqualStr, cleanSecret, extractPosts, normalizePost, eligibility, urnTimeMs, kstDateOf, isAfterCutoff,
+  pickTitle, findUndeployed, timingSafeEqualStr, cleanSecret, extractPosts, normalizePost, eligibility, urnTimeMs, kstDateOf, isAfterCutoff,
   indexFromRows, isDuplicate, littleTextToPlain, srcLangOf, excerptOf, dateWords, ensureMetaDescription,
-  judgeTranslation, onlyTermsFailed, retryNoteFor, reviewReasonText, sanitizeAiText, cleanTitle, uniqueTitle, slugBase, uniqueSlug, repostTitles, buildAiRequest, extractAiText, parseAiJson,
+  judgeTranslation, onlyTermsFailed, retryNoteFor, reviewReasonText, sanitizeAiText, cleanTitle, slugBase, uniqueSlug, repostTitles, buildAiRequest, extractAiText, parseAiJson,
   AI_CHAT_OPTIONS, isAiQuotaError, aiErrorCode, classifyEmbedCheck, embedCheckUrlOf, buildPostObject, serializePost, placeByLanguage, koPageUrl, postUrlOf,
 } from '../../../lib/linkedin-ingest.js';
 
@@ -61,7 +63,7 @@ const json = (b: unknown, s = 200, extra: Record<string, string> = {}) =>
 export const ALL: APIRoute = async () => json({ ok: false, error: 'method_not_allowed' }, 405, { Allow: 'POST' });
 
 type AiBinding = { run: (model: string, input: unknown) => Promise<unknown> };
-type Row = { urn: string; ts_ms: number; status: string; slug: string | null; title: string | null; title_ko: string | null; attempts: number; last_error: string | null };
+type Row = { urn: string; ts_ms: number; status: string; slug: string | null; title: string | null; title_ko: string | null; attempts: number; last_error: string | null; updated_at?: string | null };
 type Item = { urn: string; id: string; ts: number; commentary: string };
 type Ready = {
   item: Item; slug: string; path: string; content: string; obj: Record<string, unknown>;
@@ -127,6 +129,8 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
     commit: undefined as undefined | string,
     model: AI_MODEL,
     notified: [] as { ref: string; sent: boolean; reason: string }[],
+    /** 게시했는데 지금 배포에 없는 글(빌드 실패 가능) — 시험 모드에서도 담는다(lib/linkedin-ingest.js findUndeployed) */
+    undeployed: [] as ReturnType<typeof findUndeployed>,
     subrequests: 0,
   };
   const known = indexFromRows(blogRows);
@@ -135,7 +139,7 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
   let rows: Row[] = [];
   if (d) {
     try {
-      const r = await d.prepare(`SELECT urn, ts_ms, status, slug, title, title_ko, attempts, last_error FROM linkedin_posts`).all<Row>();
+      const r = await d.prepare(`SELECT urn, ts_ms, status, slug, title, title_ko, attempts, last_error, updated_at FROM linkedin_posts`).all<Row>();
       rows = r.results ?? [];
     } catch (e) {
       console.error('[linkedin-ingest] D1 읽기 실패:', (e as Error)?.name ?? 'Error');
@@ -148,6 +152,20 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
     }
   }
   const byUrn = new Map(rows.map((r) => [r.urn, r]));
+
+  // ── 게시했는데 사이트에 반영되지 않은 글(조용한 실패 감지) ──
+  //   빌드 때 글 목록(지금 배포된 빌드의 글)에 slug 가 없으면 Cloudflare 빌드가 실패했을 수 있다. 실제 실행이면 매번 알린다.
+  summary.undeployed = findUndeployed(rows, blogRows.map((r) => r.slug), Date.now());
+  if (summary.undeployed.length) {
+    console.error(`[linkedin-ingest] 게시했지만 배포에 없는 글 ${summary.undeployed.length}건:`, summary.undeployed.map((u) => u.slug).join(', '));
+    if (!dry) {
+      sub.n++; // 웹훅 대체 전송이 있으면 실제 fetch 는 더 많을 수 있다(최대 3곳)
+      const text = `❌ 게시했지만 사이트에 반영되지 않음 — ${summary.undeployed.length}건 (빌드 실패 가능)\n저장소에는 커밋됐는데 지금 배포에 없습니다. Cloudflare Workers Builds 의 최근 빌드 기록을 확인해 주세요.\n${summary.undeployed.map((u) => `• ${u.slug}\n  게시 ${u.publishedAt} (${u.ageMin}분 전)\n  원문: ${postUrlOf(u.urn)}`).join('\n')}`;
+      const r = await sendChat(text, { tag: 'linkedin', ref: 'undeployed', channel: 'linkedin' });
+      summary.notified.push({ ref: 'undeployed', sent: r.sent, reason: r.reason });
+      if (!r.sent) console.error(`[linkedin-ingest] 알림 전송 안 됨(undeployed): ${r.reason}`);
+    }
+  }
   const published = rows.filter((r) => r.status === 'published').map((r) => ({ id: r.urn.split(':').pop() ?? null, ts: Number(r.ts_ms) }));
 
   // ── 대상 고르기 ──
@@ -264,6 +282,10 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
 
   const takenEn = new Set([...known.map((k) => k.title), ...rows.map((r) => r.title ?? '')].filter(Boolean).map((t) => t.toLowerCase()));
   const takenKo = new Set([...known.map((k) => k.title_ko), ...rows.map((r) => r.title_ko ?? '')].filter(Boolean).map((t) => t.toLowerCase()));
+  // 페이지 <title>(EN·KO) — 빌드 때 목록 + D1 기록(배포 전 글). 블로그 페이지끼리 <title> 이 겹치면 빌드 게이트가 실패한다(pickTitle).
+  const takenPages = new Set<string>();
+  for (const k of known) { if (k.title) takenPages.add(blogPageTitle(k.title, false)); if (k.title_ko || k.title) takenPages.add(blogPageTitle(k.title_ko || k.title, true)); }
+  for (const r of rows) { if (r.title) takenPages.add(blogPageTitle(r.title, false)); if (r.title_ko || r.title) takenPages.add(blogPageTitle(r.title_ko || r.title || '', true)); }
   const takenSlugs = new Set([...known.map((k) => k.slug), ...rows.map((r) => r.slug ?? '')].filter(Boolean));
   const examples = [...new Map(known.filter((k) => k.title && k.title_ko).map((k) => [k.slug, k])).values()].slice(-8);
   const ready: Ready[] = [];
@@ -361,8 +383,11 @@ async function ingest(posts: unknown[], { dry, d }: { dry: boolean; d: D1 | null
       }
 
       // (c) 제목 중복(대소문자 무시) · slug
-      const title = uniqueTitle(fields.title, takenEn, w.enMonth);
-      const title_ko = uniqueTitle(fields.title_ko, takenKo, w.koMonth);
+      // 글 제목(대소문자 무시)과 페이지 <title>(EN·KO 모두) 둘 다 겹치지 않게 — EN 을 먼저 정하고 그 페이지 제목도 막은 뒤 KO
+      const title = pickTitle(fields.title, takenEn, takenPages, w.enMonth, false);
+      takenPages.add(blogPageTitle(title, false));
+      const title_ko = pickTitle(fields.title_ko, takenKo, takenPages, w.koMonth, true);
+      takenPages.add(blogPageTitle(title_ko, true));
       takenEn.add(title.toLowerCase()); takenKo.add(title_ko.toLowerCase());
       const base = slugBase(title);
       let slug = uniqueSlug(base, takenSlugs);

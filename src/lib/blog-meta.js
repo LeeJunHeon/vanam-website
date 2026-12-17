@@ -5,6 +5,19 @@
 // ⚠ .js 이고 meta-clip.js(순수)만 import 한다 — node 테스트가 빌드 없이 확인한다.
 import { clipMetaDescription } from './meta-clip.js';
 
+/** 블로그 상세 <title> 접미사(BlogPost.astro). */
+export const BLOG_TITLE_SUFFIX = { en: 'VanaM Insight', ko: '반암(VanaM) 인사이트' };
+/**
+ * 블로그 상세 페이지 <title> — 검색 결과 제목 65자 가드(0253): "제목 | 접미사"가 65자를 넘으면 접미사를 빼고 제목만.
+ *   BlogPost.astro 와 자동 게시(api/linkedin/ingest)가 같은 함수를 쓴다 — 자동 게시는 커밋 전에 이 값이 사이트의 다른 블로그 페이지
+ *   제목과 겹치지 않게 고른다(scripts/check-page-titles.mjs ③ "사이트맵의 모든 <title> 중복 금지"). 길이는 예전처럼 UTF-16 단위(.length).
+ * @param {string} title 그 언어의 글 제목 @param {boolean} isKo
+ */
+export function blogPageTitle(title, isKo) {
+  const withSuffix = `${title} | ${isKo ? BLOG_TITLE_SUFFIX.ko : BLOG_TITLE_SUFFIX.en}`;
+  return withSuffix.length <= 65 ? withSuffix : title;
+}
+
 /** 검색 설명이 이보다 짧으면 본문으로 보강한다(그래도 짧으면 check-seo-markup 이 실패시킨다). */
 export const MIN_DESC = 60;
 
