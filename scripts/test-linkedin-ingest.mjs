@@ -1,10 +1,12 @@
 // scripts/test-linkedin-ingest.mjs — LinkedIn 글 자동 게시(src/lib/linkedin-ingest.js · src/pages/api/linkedin/ingest.ts) 테스트
 //
 //   ① 순수 함수: 정규화 · little text · 번호→시각·KST 날짜 · 기준 시각 · 중복(±3초) · slug · 제목 · 요약 · 60자 보강 ·
-//      숫자 검사(월 이름 예외) · 원문 언어 · 번역 언어 검사(53편 양방향 회귀) · AI 특수 문자 정리 · 금지 문자열 · 상수 시간 비교 · 스키마 · LinkedIn 대조 · AI 응답 읽기
+//      숫자 검사(월 이름 예외) · 원문 언어 · 번역 언어 검사(53편 양방향 회귀) · AI 특수 문자 정리 · 금지 문자열 · 상수 시간 비교 · 스키마 · LinkedIn 대조 · AI 응답 읽기 ·
+//      번역 메모리 예시 선택(결정성·상한·최근 글 대체·자기 제외·53편 회귀) · 지시문의 예시 방향 · 핵심 용어 검사(박막 — 53편 양방향 회귀)
 //   ② 실제 수신 API 를 esbuild 로 묶어 돌린다 — 가짜: D1(linkedin_posts 한 표) · Workers AI · fetch(LinkedIn 임베드·GitHub) · 구글챗.
 //      인증(503 미설정·32자 미만 / 401 / 405) · 형식(400·413) · 시험 모드(커밋·D1·알림 없음) · 한국어 원문 · 기존 글·±3초·기준 시각 ·
-//      3건 제한 · GitHub 한 커밋(충돌 1회 재시도) · LinkedIn 대조 3종 · 번역 숫자 불일치 · 번역 안 됨(원문 그대로) · 특수 문자 정리 · AI 한도 초과 · 리포스트 · 금지 문자열 ·
+//      3건 제한 · GitHub 한 커밋(충돌 1회 재시도) · LinkedIn 대조 3종 · 번역 숫자 불일치 · 번역 안 됨(원문 그대로) · 용어만 어긋남(번역 유지) · 특수 문자 정리 ·
+//      번역 메모리 예시 전달 · messages 대체 경로의 추출 옵션 · AI 한도 초과 · 리포스트 · 금지 문자열 ·
 //      3회 실패 → failed · 동시 요청 표시
 // 네트워크·비밀값 없이 돈다.
 import { build } from 'esbuild';
@@ -16,6 +18,7 @@ import * as L from '../src/lib/linkedin-ingest.js';
 import { blogSchema } from '../src/lib/blog-schema.js';
 import { contentGuardViolations, WEBHOOK_HOST, CHAT_ON } from '../src/lib/source-guard.js';
 import { blogMetaDescription } from '../src/lib/blog-meta.js';
+import * as TM from '../src/lib/linkedin-tm.js';
 
 let total = 0, failed = 0;
 function eq(label, got, want) {
@@ -26,6 +29,45 @@ function eq(label, got, want) {
   }
 }
 const ok = (label, cond, detail) => eq(label + (detail && !cond ? ` — ${detail}` : ''), !!cond, true);
+
+// 실제 블로그 글(번역 메모리·회귀용) — astro.config.mjs 의 가상 모듈과 같은 입력
+const BLOG_FILES = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).sort().map((f) => ({ slug: f.slice(0, -5), data: JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8')) }));
+const TM_ROWS = TM.buildTmRows(BLOG_FILES);
+// 실제 사례 — 운영 시험 2회에서 "박막" / "얇은 필름"으로 갈린 글(urn:li:share:7492381541113769985, 공개 임베드에서 읽은 원문)
+const REAL_SRC = `✨ Thin films, now just a few clicks away.
+
+We’re excited to introduce VanaM’s new and improved website!
+
+Customers can now explore and place orders for specialty thin films and multistack structures more easily through our online platform.
+
+Our goal is simple: make access to advanced thin-film solutions faster, easier, and more convenient for researchers, engineers, and technology teams.
+
+🔬 Specialty Thin Films
+🧩 Multistack Structures
+💻 Easy Online Ordering
+🌍 Worldwide Shipment
+🌐 https://vanam.co.kr/
+
+Visit our new website and discover how VanaM can support your next project.
+
+#VanaM #ThinFilms #AdvancedMaterials #MaterialsScience #Semiconductor #ResearchAndDevelopment #Nanotechnology`;
+const realKo = (term) => `✨ ${term}이 이제 몇 번의 클릭만으로 가능합니다.
+
+VanaM의 새롭게 개선된 웹사이트를 소개하게 되어 기쁩니다!
+
+이제 고객 여러분은 온라인 플랫폼을 통해 특수 ${term}과 멀티스택 구조를 더 쉽게 살펴보고 주문하실 수 있습니다.
+
+저희의 목표는 간단합니다. 연구자, 엔지니어, 기술 팀이 첨단 ${term} 솔루션을 더 빠르고 쉽고 편리하게 이용하실 수 있도록 하는 것입니다.
+
+🔬 특수 ${term}
+🧩 멀티스택 구조
+💻 간편한 온라인 주문
+🌍 전 세계 배송
+🌐 https://vanam.co.kr/
+
+새 웹사이트를 방문하셔서 VanaM이 여러분의 다음 프로젝트를 어떻게 지원할 수 있는지 확인해 보세요.
+
+#VanaM #ThinFilms #AdvancedMaterials #MaterialsScience #Semiconductor #ResearchAndDevelopment #Nanotechnology`;
 
 // ══ ① 순수 함수 ══════════════════════════════════════════════════════════════
 // 정규화 — Posts API 키 · Make 표시 이름 · 모르는 키 무시
@@ -195,7 +237,7 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('언어: 한→영인데 번역이 한국어 → 실패(language)', C(koSrc, '반암은 9월 3일부터 SEMICON Taiwan 2026 12번 부스에서 박막 제품을 보여 드립니다.', 'ko').reason, 'language');
   eq('언어: 정상 번역 양방향 통과', [J(enSrc, '반암이 SEMICON Taiwan 2026에 갑니다! 9월 3일부터 12번 부스에서 박막 솔루션을 만나 보세요. #SEMICONTaiwan #VanaM', 'en'), J(koSrc, 'VanaM will showcase thin-film solutions at SEMICON Taiwan 2026, booth 12, from September 3. We look forward to your interest! #SEMICONTaiwan', 'ko')].map((x) => [x.ok, x.reasons]), [[true, []], [true, []]]);
   eq('언어: 빈 번역 → 실패(empty)', [C(enSrc, '  \n', 'en').reason, J(enSrc, '', 'en').reasons], ['empty', ['untranslated']]);
-  eq('언어: 숫자만 틀림 → 사유 숫자 / 둘 다 틀림 → 둘 다', [J(enSrc, '반암이 SEMICON Taiwan 2025에 갑니다! 9월 3일부터 12번 부스에서 만나요. #SEMICONTaiwan', 'en').reasons, J(enSrc, 'VanaM goes to SEMICON Taiwan 2025 booth 12 on September 3 for thin films and much more.', 'en').reasons], [['numbers'], ['untranslated', 'numbers']]);
+  eq('언어: 숫자만 틀림 → 사유 숫자 / 둘 다 틀림 → 둘 다', [J(enSrc, '반암이 SEMICON Taiwan 2025에 갑니다! 9월 3일부터 12번 부스에서 박막 솔루션을 만나요. #SEMICONTaiwan', 'en').reasons, J(enSrc, 'VanaM goes to SEMICON Taiwan 2025 booth 12 on September 3 for thin films and much more.', 'en').reasons], [['numbers'], ['untranslated', 'numbers']]);
   // 해시태그·URL·이모지는 판정에서 뺀다
   eq('언어: 해시태그·URL·이모지 제거 후 글자 수', L.langStats('🚀 #VanaM #반암 https://vanam.co.kr/ko/ www.vanam.co.kr 👍🏻 안녕 Hi'), { ko: 2, en: 2, ratio: 0.5 });
   const tagHeavy = '🎉 #CES2026 #VanaM #ThinFilm #Semiconductor https://vanam.co.kr 🚀';
@@ -248,6 +290,92 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('문자 정리 후 slug: 일반 하이픈과 같은 결과', L.slugBase(L.cleanTitle(S('Thin\u2011Film Partnership With KIST', src))), 'thin-film-partnership-with-kist');
 }
 
+// 번역 메모리 — 새 글과 가장 비슷한 기존 글의 원문·번역 쌍(lib/linkedin-tm.js)
+{
+  const sel = (o) => TM.selectTmExamples(TM_ROWS, o);
+  eq('번역 메모리 토큰: 해시태그 · 3글자 이상 단어 · 숫자 2자리 이상 · 한글 두 글자 묶음 · URL 제외', TM.tmTokens('Thin-film at CES 2026 #ThinFilms 박막이 https://vanam.co.kr/x a 7'), ['#thinfilms', '2026', 'ces', 'film', 'thin', '막이', '박막']);
+  eq('번역 메모리 대상: 둘 다 있고 서로 다름 · 리포스트 표준 문장 제외', [TM.isTmEligible({ body: 'a', body_ko: '가' }), TM.isTmEligible({ body: 'a b', body_ko: ' a  b ' }), TM.isTmEligible({ body: 'a', body_ko: '' }), TM.isTmEligible({ body: L.REPOST_BODY.en, body_ko: L.REPOST_BODY.ko }), TM.isTmEligible({ body: 'x', body_ko: L.REPOST_BODY.ko })], [true, false, false, false, false]);
+  eq('번역 메모리 대상: 용어가 어긋난 쌍(얇은 필름 · 박막→film)은 넣지 않는다 — 자동 게시 글이 틀린 용어를 가르치지 않게', [TM.isTmEligible({ body: 'We make thin films.', body_ko: '저희는 얇은 필름을 만듭니다.' }), TM.isTmEligible({ body: 'We make films.', body_ko: '저희는 박막을 만듭니다.' }), TM.isTmEligible({ body: 'We make thin films.', body_ko: '저희는 박막을 만듭니다.' })], [false, false, true]);
+  ok('번역 메모리: 빌드 하한(10편) 아래로 떨어지지 않는다', TM_ROWS.length >= TM.TM_MIN_ROWS && TM.TM_MIN_ROWS === 10);
+  eq('번역 메모리: 행 목록이 없어도 오류 없이 빈 결과', TM.selectTmExamples(null, { source: REAL_SRC, srcLang: 'en' }), { examples: [], chars: 0, fallback: false });
+  eq('번역 메모리 행: 기존 53편 모두(같은 글·리포스트 표준 문장 없음) · 최근 글 먼저', [TM_ROWS.length, TM_ROWS.every((r, i) => !i || TM_ROWS[i - 1].date >= r.date)], [BLOG_FILES.length, true]);
+  // 같은 입력 → 같은 예시(행 순서를 뒤섞어도)
+  const a = sel({ source: REAL_SRC, srcLang: 'en' });
+  const b = TM.selectTmExamples([...TM_ROWS].reverse(), { source: REAL_SRC, srcLang: 'en' });
+  eq('번역 메모리: 같은 입력이면 같은 예시(두 번 · 행 순서 뒤섞음)', [sel({ source: REAL_SRC, srcLang: 'en' }).examples.map((e) => e.slug), b.examples.map((e) => e.slug)], [a.examples.map((e) => e.slug), a.examples.map((e) => e.slug)]);
+  eq('번역 메모리: 기본 k = 3 · 상한 6,000자', [a.examples.length, TM.TM_K, TM.TM_MAX_CHARS, a.chars <= TM.TM_MAX_CHARS], [3, 3, 6000, true]);
+  // 실제 사례: 고른 예시 안에 thin film ↔ 박막 쌍이 있다
+  const TF = /\bthin(?:\s+|-)films?\b/i;
+  ok('번역 메모리 실제 사례: 예시에 thin film ↔ 박막 쌍이 들어 있다(새 웹사이트 글)', a.examples.some((e) => TF.test(e.source) && e.translation.includes('박막')), JSON.stringify(a.examples.map((e) => e.slug)));
+  ok('번역 메모리 실제 사례: 겹침이 있어 최근 글 대체가 아니다', !a.fallback);
+  // 길이 상한 — 넘치는 글은 건너뛰고 다음 후보
+  const small = sel({ source: REAL_SRC, srcLang: 'en', maxChars: 1500 });
+  ok('번역 메모리: 상한을 줄이면 합계가 상한 안(긴 글은 건너뜀)', small.chars <= 1500 && small.examples.every((e) => e.source.length + e.translation.length <= 1500) && small.examples.length >= 1, `${small.chars}`);
+  eq('번역 메모리: 고를 글이 없으면 예시 없음 · 최근 글 대체 표시도 아님', [TM.selectTmExamples([], { source: REAL_SRC, srcLang: 'en' }).examples, TM.selectTmExamples([], { source: REAL_SRC, srcLang: 'en' }).fallback], [[], false]);
+  eq('번역 메모리: 상한보다 긴 글뿐이면 예시 없음', sel({ source: REAL_SRC, srcLang: 'en', maxChars: 10 }).examples, []);
+  // 겹침 0 → 가장 최근 글 k편
+  const none = sel({ source: '🎉🎉 Zzqxv!', srcLang: 'en' });
+  eq('번역 메모리: 겹침이 없으면 최근 글 3편', [none.fallback, none.examples.map((e) => e.slug)], [true, TM_ROWS.slice(0, 3).map((r) => r.slug)]);
+  // 자기 자신 제외 — 번호 · slug
+  const me = TM_ROWS.find((r) => r.ids.length);
+  const withMe = sel({ source: me.en, srcLang: 'en' });
+  ok('번역 메모리: 기존 글 원문을 넣으면 그 글이 1순위(점수 확인)', withMe.examples[0]?.slug === me.slug, withMe.examples[0]?.slug);
+  eq('번역 메모리: 같은 번호 · 같은 slug 는 뺀다', [sel({ source: me.en, srcLang: 'en', excludeIds: me.ids }).examples.some((e) => e.slug === me.slug), sel({ source: me.en, srcLang: 'en', excludeSlugs: [me.slug] }).examples.some((e) => e.slug === me.slug)], [false, false]);
+  // 방향: 한국어 원문이면 한국어 본문끼리 비교하고 KO → EN 쌍을 돌려준다
+  const koSel = sel({ source: me.ko, srcLang: 'ko' });
+  eq('번역 메모리: 한국어 원문 → KO 원문 · EN 번역 쌍', [koSel.examples[0]?.slug, koSel.examples[0]?.source, koSel.examples[0]?.translation], [me.slug, me.ko, me.en]);
+  // 53편 회귀: 각 글을 새 글로 보고(자기 제외) 양방향 — 항상 3편 · 상한 안 · 자기 없음 · 최근 글 대체 없음
+  const bad = [];
+  for (const lang of ['en', 'ko']) for (const r of TM_ROWS) {
+    const x = sel({ source: lang === 'en' ? r.en : r.ko, srcLang: lang, excludeIds: r.ids, excludeSlugs: [r.slug] });
+    if (x.examples.length !== TM.TM_K || x.chars > TM.TM_MAX_CHARS || x.examples.some((e) => e.slug === r.slug) || x.fallback) bad.push(`${lang}:${r.slug}`);
+  }
+  eq(`번역 메모리 회귀: 기존 ${TM_ROWS.length}편 × 양방향 — 3편 · 6,000자 안 · 자기 제외 · 겹침 있음`, bad, []);
+}
+
+// 지시문 — 번역 메모리 예시가 번역 방향에 맞게 들어간다 · 문체 표본과 겹치지 않는다
+{
+  const ex = [{ title: 'Day 1 at CES 2025', title_ko: 'CES 2025 첫째 날' }];
+  const mem = [{ source: 'We make thin films.', translation: '저희는 박막을 만듭니다.' }, { source: 'Visit booth 12.', translation: '12번 부스를 방문해 주세요.' }];
+  const en = L.buildAiRequest({ source: 'x', srcLang: 'en', examples: ex, memory: mem }).instructions;
+  const i1 = en.indexOf('[Example 1 — English original]'), i2 = en.indexOf('We make thin films.'), i3 = en.indexOf('[Example 1 — Korean translation]'), i4 = en.indexOf('저희는 박막을 만듭니다.'), i5 = en.indexOf('[Example 2 — English original]');
+  ok('지시문(영→한): EN 원문 → KO 번역 순서로 예시 2쌍', i1 >= 0 && i1 < i2 && i2 < i3 && i3 < i4 && i4 < i5 && en.includes('[End of reference translations]'), en);
+  ok('지시문(영→한): 용어·말투는 예시를 따르라', en.includes('Follow their terminology') && en.includes('tone'));
+  ok('지시문(영→한): 예시가 있으면 문체 표본(SelectUSA) 없음 · 제목 예시·합니다체 규칙은 그대로', !en.includes('Open Tech 1 Session') && en.includes('- EN: Day 1 at CES 2025 | KO: CES 2025 첫째 날') && en.includes('합니다체'));
+  const koMem = mem.map((m) => ({ source: m.translation, translation: m.source }));
+  const ko = L.buildAiRequest({ source: 'x', srcLang: 'ko', examples: ex, memory: koMem }).instructions;
+  const k1 = ko.indexOf('[Example 1 — Korean original]'), k2 = ko.indexOf('저희는 박막을 만듭니다.'), k3 = ko.indexOf('[Example 1 — English translation]'), k4 = ko.indexOf('We make thin films.');
+  ok('지시문(한→영): KO 원문 → EN 번역 순서', k1 >= 0 && k1 < k2 && k2 < k3 && k3 < k4 && !ko.includes('English original'), ko);
+  const plain = L.buildAiRequest({ source: 'x', srcLang: 'en', examples: ex }).instructions;
+  ok('지시문: 예시가 없으면 예전처럼 문체 표본을 넣는다', plain.includes('Open Tech 1 Session') && !plain.includes('Reference translations'));
+  eq('지시문: 요청 형식(Responses) · 추출 옵션은 넣지 않음(문서 미확인)', Object.keys(L.buildAiRequest({ source: 'x', srcLang: 'en', examples: ex, memory: mem })), ['instructions', 'input', 'reasoning']);
+  eq('추출 옵션(messages 대체 경로): temperature 0.2 · seed · max_tokens 8192', L.AI_CHAT_OPTIONS, { temperature: 0.2, seed: 20261217, max_tokens: 8192 });
+}
+
+// 핵심 용어 검사(안전망) — thin film ↔ 박막
+{
+  const T = L.termsOk, J = L.judgeTranslation;
+  eq('용어 실제 사례: "✨ 얇은 필름이 이제 …" → 실패(사유: 용어)', [T(REAL_SRC, realKo('얇은 필름'), 'en'), J(REAL_SRC, realKo('얇은 필름'), 'en').reasons], [false, ['terms']]);
+  eq('용어 실제 사례: "✨ 박막이 이제 …" → 통과', [T(REAL_SRC, realKo('박막'), 'en'), J(REAL_SRC, realKo('박막'), 'en')], [true, { ok: true, reasons: [], target: 'ko' }]);
+  const s = 'We grow thin films for optics.';
+  eq('용어(영→한): 박막 통과 · 얇은 막 실패 · 박막과 얇은 필름이 섞이면 실패 · 박막 없음 실패', [T(s, '광학용 박막을 성장시킵니다.', 'en'), T(s, '광학용 얇은 막을 성장시킵니다.', 'en'), T(s, '광학용 박막과 얇은필름을 성장시킵니다.', 'en'), T(s, '광학용 필름을 성장시킵니다.', 'en')], [true, false, false, false]);
+  eq('용어(영→한): 얇은 막대(다른 말)는 얇은 막으로 보지 않는다', T('Thin films on a thin rod.', '얇은 막대 위의 박막입니다.', 'en'), true);
+  eq('용어(영→한): thin-film · Thin Films 도 대상', [T('Our thin-film line', '저희의 필름 제품군', 'en'), T('Specialty Thin Films', '특수 박막', 'en')], [false, true]);
+  eq('용어(영→한): 고유명사로 영어 그대로 남은 Thin Film 은 통과(기존 ces-2025-day-1)', T('Showcasing VanaM Thin Film Semiconductors technology.', 'VanaM Thin Film Semiconductors의 기술을 선보입니다.', 'en'), true);
+  eq('용어: 해시태그·URL 안의 표기는 판정에서 뺀다', [T('Great week! #ThinFilms https://x.com/thin-film', '멋진 한 주였습니다! #ThinFilms https://x.com/thin-film', 'en'), T('좋은 한 주였습니다! #박막', 'Great week! #박막', 'ko')], [true, true]);
+  eq('용어(한→영): 박막 → thin film 계열 필요', [T('반암의 박막 기술', "VanaM's thin-film technology", 'ko'), T('반암의 박막 기술', "VanaM's film technology", 'ko'), T('반암의 박막 기술', "VanaM's thin films", 'ko')], [true, false, true]);
+  eq('용어: 번역이 안 됐으면 사유는 번역 안 됨 하나(용어 검사 안 함)', J(REAL_SRC, REAL_SRC, 'en').reasons, ['untranslated']);
+  eq('용어만 어긋남 판정', [L.onlyTermsFailed({ reasons: ['terms'] }), L.onlyTermsFailed({ reasons: ['terms', 'numbers'] }), L.onlyTermsFailed({ reasons: [] })], [true, false, false]);
+  // 회귀: 기존 53편 (body, body_ko) 양방향 — 용어 검사 · 전체 판정(숫자·언어·용어) 모두 통과
+  const rows = BLOG_FILES.map((f) => ({ slug: f.slug, ...f.data }));
+  eq(`용어 회귀: 기존 ${rows.length}편 영→한 · 한→영 용어 통과`, [rows.filter((r) => !T(r.body, r.body_ko, 'en')).map((r) => r.slug), rows.filter((r) => !T(r.body_ko, r.body, 'ko')).map((r) => r.slug)], [[], []]);
+  // 전체 판정에서도 용어·언어 사유는 하나도 없다(숫자 검사는 이번 변경 전과 같다 — 사람 번역이 "Day 1"→"첫째 날"처럼 옮긴 5편은 숫자 사유가 난다)
+  const lt = (r, a, b, lang) => J(r[a], r[b], lang).reasons.filter((x) => x !== 'numbers');
+  eq(`판정 회귀: 기존 ${rows.length}편 영→한 · 한→영 전체 판정에 용어·언어 사유 없음`, [rows.filter((r) => lt(r, 'body', 'body_ko', 'en').length).map((r) => r.slug), rows.filter((r) => lt(r, 'body_ko', 'body', 'ko').length).map((r) => r.slug)], [[], []]);
+  eq('재생성 안내(용어): 방향별 문구', [L.retryNoteFor(['terms'], 'ko').includes('"박막"') && L.retryNoteFor(['terms'], 'ko').includes('얇은 필름'), L.retryNoteFor(['terms'], 'en').includes('"thin film"'), L.retryNoteFor(['numbers', 'terms'], 'ko').includes('Copy every number exactly')], [true, true, true]);
+  eq('알림 사유(용어)', [L.reviewReasonText(['terms'], 'ko'), L.reviewReasonText(['terms', 'retry_error'], 'ko')], ['용어 확인 필요(thin film ↔ 박막)', '용어 확인 필요(thin film ↔ 박막) · 재생성 호출 실패']);
+}
+
 // ══ ② 수신 API 묶어서 돌리기 ═══════════════════════════════════════════════════
 const blogRows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).sort().map((f) => {
   const d = JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8'));
@@ -256,6 +384,8 @@ const blogRows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json
 const STUBS = [
   [/^cloudflare:workers$/, `export const env = new Proxy({}, { get: (_, k) => globalThis.__li.env[k] });`],
   [/^virtual:vanam-blog-index$/, `export default ${JSON.stringify(blogRows)};`],
+  // 번역 메모리 — astro.config.mjs 와 같은 함수(buildTmRows)로 실제 53편에서 만든다
+  [/^virtual:vanam-translation-memory$/, `export default ${JSON.stringify(TM_ROWS)};`],
   [/\/lib\/db$/, `export async function db() { return globalThis.__li.db; }`],
   [/\/lib\/rate-limit$/, `export async function rateLimit(db, bucket) { globalThis.__li.buckets.push(bucket); return globalThis.__li.rl; }
     export async function rateRefund(db, bucket) { globalThis.__li.refunds.push(bucket); }
@@ -507,7 +637,7 @@ const aiGood = (title_en, title_ko, translation) => () => ({ output: [{ type: 'm
   ok('번역 안 됨: 알림 사유 = 번역 안 됨(한국어)', r.state.chats[1]?.text.includes('사유: 번역 안 됨(한국어로 번역되지 않음)') && !r.state.chats[1]?.text.includes('숫자 불일치'));
   // 알림이 안 가도 남도록: 응답 processed · 커밋 메시지에도 번역 확인 필요
   eq('번역 안 됨: 응답 processed 에 needsReview · reviewReason', [r.out.processed[0]?.needsReview, r.out.processed[0]?.reviewReason], [true, '번역 안 됨(한국어로 번역되지 않음)']);
-  ok('번역 안 됨: 커밋 메시지에 번역 확인 필요(사유)', r.state.ghCalls.find((c) => c.m === 'POST' && c.path === '/git/commits')?.b.message.includes('번역 확인 필요(번역 안 됨(한국어로 번역되지 않음))'));
+  ok('번역 안 됨: 커밋 메시지에 번역 확인 필요(사유)', r.state.ghCalls.find((c) => c.m === 'POST' && c.path === '/git/commits')?.b.message.includes('번역 확인 필요[원문 삽입](번역 안 됨(한국어로 번역되지 않음))'));
   // 시험 모드 응답에도 사유가 남는다
   const dr = await run({ dry: true, body: [post('2026-12-15T04:10:00Z', src)], embed: () => ({ status: 200, html: embedHtml(src) }), ai: aiGood('VanaM at SEMICON Taiwan 2026', 'SEMICON Taiwan 2026 참가', src) });
   eq('번역 안 됨(시험 모드): needsReview · reviewReason', [dr.out.drafts?.[0]?.needsReview, dr.out.drafts?.[0]?.reviewReason], [true, '번역 안 됨(한국어로 번역되지 않음)']);
@@ -655,6 +785,67 @@ const aiGood = (title_en, title_ko, translation) => () => ({ output: [{ type: 'm
   const rd = await run({ d: broken, body: P('2026-12-16T22:00:00Z', 'x'), chatResult: { sent: false, reason: 'no_webhook' } });
   eq('D1 읽기 실패 → 200 · ok:false · 알림 시도 · 전송 결과 기록', [rd.status, rd.out.ok, rd.state.chats.length, rd.out.notified], [200, false, 1, [{ ref: 'failed', sent: false, reason: 'no_webhook' }]]);
 }
+// 번역 메모리 · 용어만 어긋남 · messages 대체 경로의 추출 옵션 — 실제 사례(새 웹사이트 글)
+{
+  const at = (iso) => [post(iso, REAL_SRC)];
+  const emb = () => ({ status: 200, html: embedHtml(REAL_SRC) });
+  const T_EN = 'Thin Films Just a Few Clicks Away', T_KO = '클릭 몇 번으로 만나는 박막';
+  // 시험 모드 · 정상 번역: 지시문에 번역 메모리 예시 3편(EN → KO) · 응답에 예시 slug
+  const good = await run({ dry: true, body: at('2026-12-17T01:00:00Z'), embed: emb, ai: aiGood(T_EN, T_KO, realKo('박막')) });
+  const want = TM.selectTmExamples(TM_ROWS, { source: REAL_SRC, srcLang: 'en' }).examples;
+  const ins = good.state.aiCalls[0]?.input?.instructions ?? '';
+  eq('흐름(번역 메모리): AI 1회 · 응답 memory = 고른 3편 · 확인 불필요', [good.state.aiCalls.length, good.out.drafts?.[0]?.memory?.slugs, good.out.drafts?.[0]?.memory?.fallback, good.out.drafts?.[0]?.needsReview, good.out.drafts?.[0]?.reviewAction], [1, want.map((e) => e.slug), false, false, null]);
+  ok('흐름(번역 메모리): 지시문에 예시 원문·번역이 EN → KO 로 들어 있다', want.every((e) => ins.includes(e.source) && ins.includes(e.translation)) && ins.indexOf('[Example 1 — English original]') < ins.indexOf('[Example 1 — Korean translation]'));
+  // 용어만 2번 어긋남 → 번역 유지 · needsReview · 사유 용어 · 처리 = AI 번역 그대로
+  const bad = realKo('얇은 필름');
+  const r = await run({ body: at('2026-12-17T02:00:00Z'), embed: emb, ai: aiGood(T_EN, T_KO, bad) });
+  eq('용어만 2회 실패: AI 2회(재생성 1회)', r.state.aiCalls.length, 2);
+  const note = r.state.aiCalls[1]?.input?.instructions ?? '';
+  eq('용어만 2회 실패: 재생성 안내 = 박막 · 숫자·언어 문구 없음 · 같은 예시', [note.includes('Translate thin film / thin films / thin-film as "박막"'), note.includes('Copy every number exactly'), note.includes('MUST translate the post'), want.every((e) => note.includes(e.source))], [true, false, false, true]);
+  const blob = JSON.parse(r.state.ghCalls.find((c) => c.path === '/git/blobs')?.b.content ?? '{}');
+  eq('용어만 2회 실패: 번역은 그대로(원문으로 바꾸지 않음)', [blob.body, blob.body_ko], [REAL_SRC, bad]);
+  eq('용어만 2회 실패: 응답 processed needsReview · 사유 · 처리', [r.out.processed[0]?.needsReview, r.out.processed[0]?.reviewReason, r.out.processed[0]?.reviewAction], [true, '용어 확인 필요(thin film ↔ 박막)', 'ai']);
+  const rv = r.state.chats.find((c) => c.text.includes('번역 확인 필요 — 1건'))?.text ?? '';
+  ok('용어만 2회 실패: 알림 사유 = 용어 확인 필요 · 처리 = AI 번역 그대로', rv.includes('사유: 용어 확인 필요') && rv.includes('처리: AI 번역을 그대로 게시했습니다') && !rv.includes('원문을 그대로 넣었습니다'), rv);
+  ok('용어만 2회 실패: 커밋 메시지에 번역 확인 필요(용어)', r.state.ghCalls.find((c) => c.m === 'POST' && c.path === '/git/commits')?.b.message.includes('번역 확인 필요[AI 번역 유지](용어 확인 필요(thin film ↔ 박막))'));
+  // 숫자 불일치는 예전처럼 원문 · 처리 = 원문
+  const num = await run({ body: at('2026-12-17T02:30:00Z'), embed: emb, ai: aiGood(T_EN, T_KO, realKo('박막').replace('https://vanam.co.kr/', 'https://vanam.co.kr/2')) });
+  const nb = JSON.parse(num.state.ghCalls.find((c) => c.path === '/git/blobs')?.b.content ?? '{}');
+  const nrv = num.state.chats.find((c) => c.text.includes('번역 확인 필요'))?.text ?? '';
+  // 원문 삽입 처리면 용어 사유는 적지 않는다(번역 칸이 원문이라 고칠 용어가 없다)
+  const numTerm = await run({ dry: true, body: at('2026-12-17T02:40:00Z'), embed: emb, ai: aiGood(T_EN, T_KO, realKo('얇은 필름').replace('https://vanam.co.kr/', 'https://vanam.co.kr/2')) });
+  eq('숫자+용어 2회 실패: 원문 삽입 · 사유는 숫자만 · processed reviewAction source', [numTerm.out.drafts?.[0]?.json.body_ko, numTerm.out.drafts?.[0]?.reviewReason, numTerm.out.processed[0]?.reviewAction], [REAL_SRC, '숫자 불일치(원문과 번역의 숫자가 다름)', 'source']);
+  eq('숫자 불일치(번역 메모리 이후): body_ko = 원문 · 처리 = 원문', [nb.body_ko, nrv.includes('처리: 번역 칸에 원문을 그대로 넣었습니다'), nrv.includes('사유: 숫자 불일치')], [REAL_SRC, true, true]);
+  // 시험 모드: 용어만 어긋남 → reviewAction 'ai'
+  const dr = await run({ dry: true, body: at('2026-12-17T03:00:00Z'), embed: emb, ai: aiGood(T_EN, T_KO, bad) });
+  eq('용어만 실패(시험 모드): needsReview · reviewAction ai · body_ko 유지', [dr.out.drafts?.[0]?.needsReview, dr.out.drafts?.[0]?.reviewAction, dr.out.drafts?.[0]?.reviewReason, dr.out.drafts?.[0]?.json.body_ko], [true, 'ai', '용어 확인 필요(thin film ↔ 박막)', bad]);
+  // 첫 시도 숫자 틀림 → 재생성은 용어만 어긋남: 더 나은 재생성을 쓰고 사유는 그 번역의 것(용어)만
+  const numBad = realKo('박막').replace('https://vanam.co.kr/', 'https://vanam.co.kr/2');
+  const nt = await run({ dry: true, body: at('2026-12-17T03:10:00Z'), embed: emb, ai: (i) => aiGood(T_EN, T_KO, i === 0 ? numBad : bad)() });
+  eq('숫자 틀림 → 재생성 용어만: 재생성 번역 유지 · 사유 용어만', [nt.out.drafts?.[0]?.json.body_ko, nt.out.drafts?.[0]?.reviewAction, nt.out.drafts?.[0]?.reviewReason], [bad, 'ai', '용어 확인 필요(thin film ↔ 박막)']);
+  // 첫 시도 용어만 → 재생성 숫자 틀림: 첫 번역 유지
+  const tn = await run({ dry: true, body: at('2026-12-17T03:20:00Z'), embed: emb, ai: (i) => aiGood(T_EN, T_KO, i === 0 ? bad : numBad)() });
+  eq('용어만 → 재생성 숫자 틀림: 첫 번역 유지 · 사유 용어', [tn.out.drafts?.[0]?.json.body_ko, tn.out.drafts?.[0]?.reviewAction], [bad, 'ai']);
+  // 첫 시도 용어만 → 재생성 정상: 확인 불필요
+  const tg = await run({ dry: true, body: at('2026-12-17T03:30:00Z'), embed: emb, ai: (i) => aiGood(T_EN, T_KO, i === 0 ? bad : realKo('박막'))() });
+  eq('용어만 → 재생성 정상: 확인 불필요 · body_ko = 재생성', [tg.state.aiCalls.length, tg.out.drafts?.[0]?.needsReview, tg.out.drafts?.[0]?.json.body_ko], [2, false, realKo('박막')]);
+  // Responses 호출이 실패하면 messages 형식 + 추출 옵션으로 한 번 더(Responses 요청에는 옵션 없음)
+  const fb = await run({ dry: true, body: at('2026-12-17T03:40:00Z'), embed: emb, ai: (i) => (i === 0 ? new Error('5006: bad input') : aiGood(T_EN, T_KO, realKo('박막'))()) });
+  const [c0, c1] = fb.state.aiCalls.map((c) => c.input);
+  // messages 형식 답이 max_tokens 에서 잘리면(finish_reason length) 로그에 남긴다
+  const warns = []; const ow = console.warn; console.warn = (...a) => { warns.push(a.join(' ')); };
+  try {
+    await run({ dry: true, body: at('2026-12-17T03:45:00Z'), embed: emb, ai: (i) => (i === 0 ? new Error('5006') : { choices: [{ finish_reason: 'length', message: { content: '{"title_en": "Thin' } }] }) });
+  } finally { console.warn = ow; }
+  ok('대체 경로: 잘린 답(finish_reason length)은 로그에 원인을 남긴다', warns.some((w) => w.includes('max_tokens(8192)에서 잘림')), JSON.stringify(warns));
+  eq('대체 경로: Responses 요청엔 추출 옵션 없음 · messages 요청엔 temperature·seed·max_tokens · 번역 메모리 지시문 그대로', [c0?.temperature, Array.isArray(c1?.messages), c1?.temperature, c1?.seed, c1?.max_tokens, c1?.messages?.[0]?.content === c0?.instructions, fb.out.drafts?.[0]?.needsReview], [undefined, true, 0.2, 20261217, 8192, true, false]);
+  // 한국어 원문 → 지시문 예시가 KO → EN
+  const kr = TM_ROWS.find((x) => x.ids.length).ko.replace(/\d+/g, '') + '\n\n반암 소식입니다.';
+  const krr = await run({ dry: true, body: [post('2026-12-17T04:00:00Z', kr)], embed: () => ({ status: 200, html: embedHtml(kr) }), ai: aiGood('VanaM News Update Today', '반암 소식', 'VanaM news.') });
+  const kins = krr.state.aiCalls[0]?.input?.instructions ?? '';
+  ok('흐름(한국어 원문): 예시가 KO 원문 → EN 번역', kins.includes('[Example 1 — Korean original]') && kins.indexOf('[Example 1 — Korean original]') < kins.indexOf('[Example 1 — English translation]') && !kins.includes('English original'));
+}
+
 // JSON-LD 출력 이스케이프
 {
   const { jsonLdString } = await import('../src/lib/json-ld.js');

@@ -2,6 +2,7 @@
 import { rmSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
+import { buildTmRows, TM_MIN_ROWS } from './src/lib/linkedin-tm.js';
 
 import tailwindcss from '@tailwindcss/vite';
 
@@ -74,6 +75,31 @@ const blogIndexModule = {
   },
 };
 
+// ── 번역 메모리 (LinkedIn 자동 게시 AI 번역 예시, 12-17) ───────────────────
+// api/linkedin/ingest 가 새 글과 가장 비슷한 기존 글의 원문·번역 쌍을 AI 에 예시로 줄 때 쓴다(lib/linkedin-tm.js).
+// 빌드 때 src/content/blog/*.json 에서 body·body_ko 가 모두 있고 서로 다른 글만 골라, 본문과 미리 토큰화한 결과를 번들에 넣는다
+// (요청당 CPU 10ms — 요청 때는 새 글만 토큰화한다). 위 최소 목록(virtual:vanam-blog-index)은 그대로 두고 따로 둔다.
+const TM_ID = 'virtual:vanam-translation-memory';
+const translationMemoryModule = {
+  name: 'vanam:translation-memory',
+  resolveId(id) {
+    if (id === TM_ID) return '\0' + TM_ID;
+  },
+  load(id) {
+    if (id !== '\0' + TM_ID) return;
+    const dir = new URL('./src/content/blog/', import.meta.url);
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => {
+      const file = new URL(f, dir);
+      this.addWatchFile(fileURLToPath(file));
+      return { slug: f.slice(0, -5), data: JSON.parse(readFileSync(file, 'utf8')) };
+    });
+    const rows = buildTmRows(files);
+    // 예시가 조용히 사라지면(경로 변경·판정 어긋남) AI 가 문체 표본 1편만 보고 번역한다 — 빌드에서 바로 알린다
+    if (rows.length < TM_MIN_ROWS) throw new Error(`번역 메모리 ${rows.length}편 — ${TM_MIN_ROWS}편 미만(src/content/blog 경로·lib/linkedin-tm.js isTmEligible 확인)`);
+    return `export default ${JSON.stringify(rows)};`;
+  },
+};
+
 // ── 빌드 시작 시 콘텐츠 레이어 캐시 삭제 (지뢰 ㊶ 의 근본 대책) ─────────────
 // Astro 는 콘텐츠 컬렉션을 node_modules/.astro/data-store.json 에 캐시하는데,
 // 이 캐시는 **삭제된 항목을 지워주지 않는다.** 그래서 글을 지워도 다음 빌드에서
@@ -140,7 +166,7 @@ export default defineConfig({
     //   이제 편집자는 배포된 사이트의 /keystatic 을 쓰므로 그 목적이 사라졌고,
     //   오히려 Keystatic Cloud 의 로컬 허용 주소가 http://127.0.0.1 이라 HTTPS 면 인증이 안 맞는다.
     //   localhost/127.0.0.1 은 HTTP 여도 보안 컨텍스트라 crypto.subtle 이 그대로 동작한다.
-    plugins: isBuild ? [tailwindcss(), blogIndexModule] : [tailwindcss(), blogIndexModule, cloudflareWorkersDevShim],
+    plugins: isBuild ? [tailwindcss(), blogIndexModule, translationMemoryModule] : [tailwindcss(), blogIndexModule, translationMemoryModule, cloudflareWorkersDevShim],
     // src/lib/chat-send.ts 가 읽는 빌드 표식. scripts/check-chat-guard.mjs 가 번들에서 확인한다.
     define: {
       __VANAM_CHAT_MODE__: JSON.stringify(CHAT_MODE),

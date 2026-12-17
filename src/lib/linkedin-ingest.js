@@ -3,7 +3,7 @@
 // 흐름(실제 호출은 src/pages/api/linkedin/ingest.ts):
 //   Make(외부 자동화)가 매일 09:30 KST 에 회사 페이지 최근 글을 묶어 POST /api/linkedin/ingest 로 보낸다.
 //   → 글 객체 정규화(normalizePost) → 처리 대상 판정(eligibility) → 기준 시각(CUTOFF_MS) → 기존 글·D1 중복 판정(isDuplicate)
-//   → LinkedIn 공개 임베드로 대조(classifyEmbedCheck) → Workers AI 번역·제목(buildAiRequest · parseAiJson · sanitizeAiText · judgeTranslation)
+//   → LinkedIn 공개 임베드로 대조(classifyEmbedCheck) → Workers AI 번역·제목(번역 메모리 linkedin-tm.js · buildAiRequest · parseAiJson · sanitizeAiText · judgeTranslation)
 //   → 블로그 JSON 조립(buildPostDraft) → 스키마(blog-schema.js)·금지 문자열(source-guard.js) 검사 → GitHub 한 커밋.
 //
 // ⚠ .js 이고 순수 모듈만 import 한다 — node 테스트(scripts/test-linkedin-ingest.mjs)와 Worker 가 같은 함수를 쓴다.
@@ -242,23 +242,55 @@ export function checkTranslationLang(source, translation, srcLang) {
   const good = t.ratio !== null && (target === 'ko' ? t.ratio >= KO_TARGET_MIN : t.ratio <= EN_TARGET_MAX);
   return good ? { ok: true, reason: null, target, ratio: t.ratio } : { ok: false, reason: 'language', target, ratio: t.ratio };
 }
+// ── 핵심 용어 검사(안전망) ──────────────────────────────────────────────
+// 같은 글이 시험 번역 두 번에 "박막" / "얇은 필름"으로 갈렸다(2026-12-17 운영 ?dry=1). 용어는 번역 메모리 예시(lib/linkedin-tm.js)가
+//   먼저 붙잡고, 이 검사는 그래도 어긋난 번역을 잡는 안전망이다. 코드로 강제하는 용어는 박막 하나뿐이다(손으로 관리하는 용어집은 두지 않는다).
+//   영→한: 원문에 thin film · thin films · thin-film 이 있으면 번역에 "박막"이 있어야 하고 "얇은 필름"·"얇은 막"은 없어야 한다.
+//          단 번역에 thin film 이 영어 그대로 남아 있어도 된다 — 고유명사(VanaM Thin Film Semiconductors)는 원문 표기를 지킨다
+//          (기존 ces-2025-day-1 이 그렇다: 원문의 thin film 은 회사 이름 하나뿐이고 body_ko 에 "박막"이 없다).
+//   한→영: 원문에 "박막"이 있으면 번역에 thin film 계열이 있어야 한다.
+//   해시태그·URL 안의 표기(#ThinFilms 등)는 뺀다 — 언어 검사와 같은 stripForLang 기준.
+//   기존 53편의 (body, body_ko) 는 양방향 모두 통과한다(테스트). 개수까지 맞추는 규칙은 기존 mrs-fall-2025-one-week
+//   (thin film 1회 ↔ 박막 2회)이 걸려서 쓰지 않고, 있음/없음만 본다.
+const THIN_FILM_RE = /\bthin(?:\s+|-)films?\b/i;
+const BAKMAK_RE = /박막/;
+const BAD_KO_TERM_RE = /얇은\s*(?:필름|막(?!대))/; // '얇은 막대'(막대기)는 다른 말이라 뺀다
 /**
- * 번역 판정 — 숫자 일치 && 언어 검사. 실패 사유 목록: 'numbers'(숫자) · 'untranslated'(비었거나 원문 그대로이거나 목표 언어 아님).
+ * 박막 용어가 맞는가. @param {string} source @param {string} translation @param {'en' | 'ko'} srcLang
+ * @returns {boolean}
+ */
+export function termsOk(source, translation, srcLang) {
+  const src = stripForLang(source), tr = stripForLang(translation);
+  if (srcLang === 'ko') return !BAKMAK_RE.test(src) || THIN_FILM_RE.test(tr);
+  if (!THIN_FILM_RE.test(src)) return true;
+  return !BAD_KO_TERM_RE.test(tr) && (BAKMAK_RE.test(tr) || THIN_FILM_RE.test(tr));
+}
+
+/** @typedef {'numbers' | 'untranslated' | 'terms'} VerdictReason */
+/**
+ * 번역 판정 — 숫자 일치 && 언어 검사 && 핵심 용어. 실패 사유 목록:
+ *   'numbers'(숫자) · 'untranslated'(비었거나 원문 그대로이거나 목표 언어 아님) · 'terms'(thin film ↔ 박막).
  * @param {string} source @param {string} translation @param {'en' | 'ko'} srcLang
- * @returns {{ ok: boolean, reasons: ('numbers' | 'untranslated')[], target: 'en' | 'ko' }}
+ * @returns {{ ok: boolean, reasons: VerdictReason[], target: 'en' | 'ko' }}
  */
 export function judgeTranslation(source, translation, srcLang) {
   const lang = checkTranslationLang(source, translation, srcLang);
-  const reasons = /** @type {('numbers' | 'untranslated')[]} */ ([]);
+  const reasons = /** @type {VerdictReason[]} */ ([]);
   if (!lang.ok) reasons.push('untranslated');
   // 비었거나 원문 그대로면 숫자 검사는 뜻이 없다(원문 그대로면 숫자는 당연히 같다)
   if (lang.reason !== 'empty' && lang.reason !== 'same' && !numbersMatch(source, translation).ok) reasons.push('numbers');
+  // 목표 언어로 번역된 글에만 용어를 본다(번역이 안 됐으면 '번역 안 됨' 하나로 충분하다)
+  if (lang.ok && !termsOk(source, translation, srcLang)) reasons.push('terms');
   return { ok: !reasons.length, reasons, target: lang.target };
 }
+/**
+ * 용어만 어긋났는가 — 이때는 번역을 원문으로 바꾸지 않고 그대로 쓴다(사람이 용어만 확인). @param {{ reasons: VerdictReason[] }} v
+ */
+export const onlyTermsFailed = (v) => v.reasons.length > 0 && v.reasons.every((r) => r === 'terms');
 const LANG_NAME = { en: 'English', ko: 'Korean' };
 /**
- * 사유: numbers 숫자 불일치 · untranslated 번역 안 됨 · titles 제목 빠짐 · broken 응답이 JSON 이 아님 · retry_error 재생성 호출 실패.
- * @typedef {'numbers' | 'untranslated' | 'titles' | 'broken' | 'retry_error'} AiIssue
+ * 사유: numbers 숫자 불일치 · untranslated 번역 안 됨 · terms 핵심 용어(박막) · titles 제목 빠짐 · broken 응답이 JSON 이 아님 · retry_error 재생성 호출 실패.
+ * @typedef {'numbers' | 'untranslated' | 'terms' | 'titles' | 'broken' | 'retry_error'} AiIssue
  */
 /**
  * 재생성(2번째 시도) 안내 — 첫 시도의 실패 사유에 맞춘다.
@@ -270,6 +302,11 @@ export function retryNoteFor(reasons, target) {
   if (reasons.includes('titles')) notes.push('Your previous answer was missing "title_en" or "title_ko". Return all three fields.');
   if (reasons.includes('untranslated')) notes.push(`Your previous translation was not written in ${LANG_NAME[target]} (it was empty or left in the original language). You MUST translate the post into ${LANG_NAME[target]}.`);
   if (reasons.includes('numbers')) notes.push('Your previous translation changed or dropped some numbers. Copy every number exactly.');
+  if (reasons.includes('terms')) {
+    notes.push(target === 'ko'
+      ? 'Your previous translation rendered "thin film" incorrectly. Translate thin film / thin films / thin-film as "박막" (never "얇은 필름" or "얇은 막"), as in the reference translations.'
+      : 'Your previous translation did not render "박막" correctly. Translate 박막 as "thin film" (or "thin films" / "thin-film"), as in the reference translations.');
+  }
   return notes.join(' ');
 }
 /**
@@ -280,6 +317,7 @@ export function reviewReasonText(reasons, target) {
   const out = [];
   if (reasons.includes('untranslated')) out.push(`번역 안 됨(${target === 'ko' ? '한국어' : '영어'}로 번역되지 않음)`);
   if (reasons.includes('numbers')) out.push('숫자 불일치(원문과 번역의 숫자가 다름)');
+  if (reasons.includes('terms')) out.push('용어 확인 필요(thin film ↔ 박막)');
   if (reasons.includes('broken')) out.push('재생성 응답 깨짐');
   if (reasons.includes('retry_error')) out.push('재생성 호출 실패');
   return out.join(' · ') || '번역 확인 필요';
@@ -437,28 +475,64 @@ export const repostTitles = (ymd) => { const w = dateWords(ymd); return { en: `S
 
 // ── Workers AI ──────────────────────────────────────────────────────────
 // 기존 body_ko 의 문체 표본(저장소의 selectusa-summit-2026-thank-you) — 존댓말(합니다체), 고유명사는 원문 표기.
+//   번역 메모리 예시(lib/linkedin-tm.js)가 있으면 그 예시가 문체 표본을 겸하므로 이 표본은 넣지 않는다(내용이 겹치지 않게).
+//   번역 메모리가 비었을 때(기존 글이 하나도 없는 경우 등)만 쓴다.
 const STYLE_SAMPLE = {
   en: 'Thank you SelectUSA, thank you to the judges of Open Tech 1 Session and the Finals, and thank you to everyone who has believed in us!\n\nVanaM Team is only getting started!',
   ko: 'SelectUSA에 감사드리고, 오픈테크 1 세션과 결승의 심사위원 여러분께 감사드리며, 저희를 믿고 응원해주신 모든 분들께 감사드립니다!\n\nVanaM 팀은 이제 시작입니다!',
 };
 
 /**
- * AI 요청(Responses 형식 — gpt-oss). 번역 1건 + 영/한 제목을 한 번에 받는다(요청당 AI 호출 수를 줄인다).
- * @param {{ source: string, srcLang: 'en' | 'ko', examples: { title: string, title_ko: string }[], retryNote?: string }} p
+ * 추출 옵션 — Responses 형식(instructions·input·reasoning)에는 넣지 않는다.
+ *   2026-12-17 Cloudflare 공식 문서 확인(developers.cloudflare.com/workers-ai/models/gpt-oss-120b/ · sync-input.json):
+ *   temperature(0~5, 기본 0.6) · top_p · top_k · seed · max_tokens(기본 256) 는 prompt·messages 형식의 입력 스키마에만 있다.
+ *   Responses 형식의 입력 항목은 문서에 없어 이 옵션을 받는지 확인되지 않는다 — 그래서 messages 형식(대체 경로, runAi)에만 쓴다.
+ *   · temperature 0.2: 기본 0.6 보다 낮춰 같은 입력에서 표현이 덜 흔들리게. 0(항상 가장 확률 높은 토큰)은 추론 모델이 같은 말을
+ *     되풀이하는 쪽으로 빠질 수 있어 피했다.
+ *   · seed: 같은 입력이면 같은 추출을 하도록(문서: 재현용 난수 씨앗). 재생성은 안내 문구가 붙어 입력이 달라지므로 같은 답을 되풀이하지 않는다.
+ *   · max_tokens 8192: 기본 256 이면 추론 토큰만으로 답이 잘려 JSON 이 깨진다. 실제 쓴 토큰만 과금되므로 넉넉하게 둔다.
  */
-export function buildAiRequest({ source, srcLang, examples, retryNote }) {
+export const AI_CHAT_OPTIONS = { temperature: 0.2, seed: 20261217, max_tokens: 8192 };
+
+/**
+ * 번역 메모리 예시 → 지시문 묶음(이번 번역 방향의 "원문 → 번역" 쌍). 비면 빈 문자열.
+ * @param {{ source: string, translation: string }[]} memory @param {'en' | 'ko'} srcLang
+ */
+export function formatMemory(memory, srcLang) {
+  if (!memory?.length) return '';
+  const [from, to] = srcLang === 'ko' ? ['Korean original', 'English translation'] : ['English original', 'Korean translation'];
+  return [
+    'Reference translations — earlier VanaM posts most similar to this one, with the translations our team published.',
+    'Follow their terminology (how technical terms are rendered) and tone in step 1. Do not copy their content into this translation.',
+    ...memory.flatMap((m, i) => [`[Example ${i + 1} — ${from}]`, m.source, `[Example ${i + 1} — ${to}]`, m.translation]),
+    '[End of reference translations]',
+  ].join('\n');
+}
+
+/**
+ * AI 요청(Responses 형식 — gpt-oss). 번역 1건 + 영/한 제목을 한 번에 받는다(요청당 AI 호출 수를 줄인다).
+ * @param {{ source: string, srcLang: 'en' | 'ko', examples: { title: string, title_ko: string }[], memory?: { source: string, translation: string }[], retryNote?: string }} p
+ *   examples: 제목 예시 8쌍 · memory: 번역 메모리 예시(이번 방향의 원문 → 번역 — lib/linkedin-tm.js selectTmExamples)
+ */
+export function buildAiRequest({ source, srcLang, examples, memory = [], retryNote }) {
   const dir = srcLang === 'ko' ? 'Korean → English' : 'English → Korean';
   const ex = examples.slice(0, 8).map((e) => `- EN: ${e.title} | KO: ${e.title_ko}`).join('\n');
+  const tm = formatMemory(memory, srcLang);
   const instructions = [
     'You turn a LinkedIn post by VanaM Inc. (a thin-film semiconductor company) into a bilingual blog entry.',
     `1) Translate the post (${dir}). Be faithful: add nothing, omit nothing, keep the paragraph and line-break structure.`,
     '   Keep EXACTLY as written: every number, date, booth number, proper noun (company, event, person, product names), URL, hashtag (#...) and emoji.',
-    '   Korean must use the polite formal style (합니다체, e.g. "~습니다", "~드립니다") like this sample:',
-    `   EN: ${STYLE_SAMPLE.en.replace(/\n/g, ' ')}`,
-    `   KO: ${STYLE_SAMPLE.ko.replace(/\n/g, ' ')}`,
+    ...(tm
+      ? ['   Korean must use the polite formal style (합니다체, e.g. "~습니다", "~드립니다") as in the reference translations below.']
+      : [
+        '   Korean must use the polite formal style (합니다체, e.g. "~습니다", "~드립니다") like this sample:',
+        `   EN: ${STYLE_SAMPLE.en.replace(/\n/g, ' ')}`,
+        `   KO: ${STYLE_SAMPLE.ko.replace(/\n/g, ' ')}`,
+      ]),
     '2) Write a short headline in English (Title Case, 3–8 words) and in Korean (short noun phrase) in the style of these existing titles.',
     '   No emoji, no hashtags, no quotes, no trailing period.',
     ex,
+    tm,
     retryNote ? `NOTE: ${retryNote}` : '',
     'Answer with ONLY a JSON object: {"title_en": "...", "title_ko": "...", "translation": "..."}',
     `"translation" MUST be written in ${srcLang === 'ko' ? 'English' : 'Korean'} (the target language) — never return the original text unchanged.`,
