@@ -13,11 +13,16 @@
 
 // 높이는 모든 글에 같은 고정값 — 화면 폭에 따라 두 값 중 하나(BlogPost.astro — CSS 사용자 정의 속성 + 미디어 쿼리, JS 없음):
 //   · 데스크톱(화면 ≥ EMBED_BREAKPOINT): 틀이 최대 폭 768px(본문 칸 max-w-3xl, iframe 766px)에 도달한 상태
+//     + 두 칸 구간(화면 ≥ EMBED_TWO_COL_BREAKPOINT): 상세 페이지 오른쪽 칸 — iframe 462px(화면 1024)~526px(화면 ≥1200)
 //   · 모바일(화면 < EMBED_BREAKPOINT): 360px 화면(iframe 310px) 기준
 //   일반 글(사진 1장)이 카드 안 스크롤 없이 들어가는 높이다. 그보다 긴 글(리포스트·영상·링크 카드 등)은
 //   iframe 안에서 스크롤된다(scrolling·overflow 로 막지 않는다). 글마다 높이를 따로 두지 않는다.
 //   2026-12-17 실측(공개 임베드 · collapsed=1) — 사진 1장 글 19편: iframe 766px(기준점 바로 위)·765px(바로 아래) 최대 648,
 //     360px 화면(iframe 310px) 최대 691, 310~765px 전 구간 최대 691 · 사진 여러 장 17편: 766px 608, 전 구간 최대 666.
+//   2026-12-17 두 칸 구간 실측(같은 방법) — 사진 1장 글 19편: iframe 462px 최대 648 · 526px 최대 648(450~530px 20px 간격도 최대 648)
+//     · 사진 여러 장 17편 608 → EMBED_HEIGHT(680) 그대로 들어가 두 칸 전용 높이는 두지 않는다.
+//     긴 글(리포스트 14편 547~1,661 · 영상 1편 861/941)은 카드 안에서 스크롤된다.
+// ⚠ iframe 폭은 어떤 화면에서도 768px 미만이어야 한다 — 768px 부터 LinkedIn 이 사진을 자르지 않는 큰 배치로 바뀌어 카드가 1,040~1,420px 가 된다.
 
 /** 넓은 화면(≥ EMBED_BREAKPOINT) 고정 높이(px) — 사진 1장 글 최대 648 이 들어간다. */
 export const EMBED_HEIGHT = 680;
@@ -28,6 +33,9 @@ export const EMBED_MAX_WIDTH = 768;
 /** 데스크톱/모바일 높이가 갈리는 화면 폭(px) — 틀이 768px 에 닿는 폭 = 768 + 본문 좌우 여백(.v-wrap px-6 = 24×2).
  *  ⚠ BlogPost.astro 의 min-[816px]: 와 같아야 한다(Tailwind 클래스는 문자열 그대로 있어야 빌드에 잡혀 상수로 못 넣는다). */
 export const EMBED_BREAKPOINT = 816;
+/** 상세 페이지 두 칸 배치(왼쪽 제목·본문 / 오른쪽 임베드)가 시작되는 화면 폭(px) = Tailwind lg(64rem).
+ *  ⚠ BlogPost.astro 의 lg:grid … 와 같아야 한다(global.css 에서 --breakpoint-lg 를 바꾸지 않는다 — 테스트가 확인). */
+export const EMBED_TWO_COL_BREAKPOINT = 1024;
 
 const URN_RE = /urn:li:(activity|ugcPost|share):(\d+)/;
 const LEGACY_RE = /activity[-:](\d+)/;

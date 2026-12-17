@@ -100,7 +100,51 @@ const t = {
       {d.date && <span class="text-ink/40">{fmtDate(d.date)}</span>}
     </div>
 
-    <h1 class="mt-4 text-3xl font-bold leading-tight text-ink md:text-4xl">{title}</h1>
+    {embedSrc ? (
+      <div class="lg:mt-4 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-12">
+        {/* 두 칸 배치(임베드가 있는 글 · 화면 1024px 이상 = Tailwind lg = lib/linkedin-embed.js EMBED_TWO_COL_BREAKPOINT):
+            왼쪽 칸 제목 → 요약 → 대표 이미지 → 본문, 오른쪽 칸 임베드 카드. 두 칸 같은 폭(minmax(0,1fr) ×2) · 간격 48px · 위쪽 정렬.
+            카드 윗변 = 제목 윗변: 제목 위 간격(mt-4)을 두 칸 묶음으로 옮겨(lg:mt-4 · 제목 lg:mt-0) 두 칸이 같은 높이에서 시작한다.
+            카드는 따라오지 않는다(sticky 없음) — 낮은 화면에서 카드 아래가 잘린다.
+            DOM 순서는 제목 → 본문 → 임베드 그대로라 1024px 미만은 수정 전과 같은 세로 배치다(묶음 div 는 여백·테두리가 없어 위치가 그대로다).
+            ⚠ 임베드가 없는 글은 아래 else 쪽 — 수정 전 마크업 그대로(출력 HTML 이 공백까지 같아야 한다: <><h1 붙여 쓰기 · 끝의 {''} 는 그 때문).
+              제목~본문을 고칠 때는 두 곳을 같이 고친다. */}
+        <div class="min-w-0">
+          <h1 class="mt-4 text-3xl font-bold leading-tight text-ink md:text-4xl lg:mt-0">{title}</h1>
+          {showExcerpt && <p class="mt-4 text-lg leading-relaxed text-ink/55">{excerpt}</p>}
+
+          {hero && (
+            <Image src={hero} alt={title} width={1280}
+              class="mt-8 w-full v-card" />
+          )}
+
+          {bodyHtml && <div class="post-body mt-10 max-w-3xl lg:max-w-none" set:html={bodyHtml} />}
+        </div>
+
+        {/* 임베드 틀: 1024px 미만은 최대 768px(본문 칸 .post-body 와 같은 max-w-3xl — 양끝이 본문 글줄과 나란하다) · 좁은 화면 100%,
+            1024px 이상은 오른쪽 칸 폭을 다 쓴다(lg:max-w-none — iframe 462~526px).
+            ⚠ iframe 폭은 어떤 화면에서도 768px 미만 — LinkedIn 임베드는 768px 부터 사진을 자르지 않는 큰 배치로 바뀌어 카드가 1,040~1,420px 로 길어진다.
+            배경은 bg-plate(테마와 무관한 흰 판) — iframe 안은 다크 모드에서도 늘 흰 바탕이라,
+            로딩 중·카드 둘레가 다크 회색으로 비치다 흰색으로 번쩍이지 않게 같은 흰색을 깐다. 테두리는 카드와 같은 ink/10.
+            높이: 사용자 정의 속성 두 개(--embed-h 모바일 · --embed-h-lg 데스크톱) + 816px 미디어 쿼리. 두 칸 구간(1024px 이상)도 데스크톱 값을 쓴다.
+            height 속성은 CSS 가 없을 때의 대비값.
+            overflow-hidden 은 둥근 모서리만 자른다 — iframe 은 자기 문서를 스스로 스크롤하므로 안쪽 스크롤에는 영향이 없다(scrolling 속성도 두지 않는다). */}
+        <div class="mt-10 w-full max-w-3xl overflow-hidden rounded-2xl border border-ink/10 bg-plate lg:mt-0 lg:max-w-none">
+          <iframe
+            src={embedSrc}
+            height={EMBED_HEIGHT}
+            width="100%"
+            frameborder="0"
+            allowfullscreen
+            loading="lazy"
+            title={title}
+            style={`--embed-h:${EMBED_HEIGHT_MOBILE}px;--embed-h-lg:${EMBED_HEIGHT}px`}
+            class="block w-full h-(--embed-h) min-[816px]:h-(--embed-h-lg)"
+          ></iframe>
+        </div>
+      </div>
+    ) : (
+      <><h1 class="mt-4 text-3xl font-bold leading-tight text-ink md:text-4xl">{title}</h1>
     {showExcerpt && <p class="mt-4 text-lg leading-relaxed text-ink/55">{excerpt}</p>}
 
     {hero && (
@@ -109,26 +153,8 @@ const t = {
     )}
 
     {bodyHtml && <div class="post-body mt-10 max-w-3xl" set:html={bodyHtml} />}
-
-    {/* 임베드 틀: 최대 768px(본문 칸 .post-body 와 같은 max-w-3xl — 양끝이 본문 글줄과 나란하다) · 좁은 화면 100%.
-        배경은 bg-plate(테마와 무관한 흰 판) — iframe 안은 다크 모드에서도 늘 흰 바탕이라,
-        로딩 중·카드 둘레가 다크 회색으로 비치다 흰색으로 번쩍이지 않게 같은 흰색을 깐다. 테두리는 카드와 같은 ink/10.
-        높이: 사용자 정의 속성 두 개(--embed-h 모바일 · --embed-h-lg 데스크톱) + 816px 미디어 쿼리. height 속성은 CSS 가 없을 때의 대비값.
-        overflow-hidden 은 둥근 모서리만 자른다 — iframe 은 자기 문서를 스스로 스크롤하므로 안쪽 스크롤에는 영향이 없다(scrolling 속성도 두지 않는다). */}
-    {embedSrc && (
-      <div class="mt-10 w-full max-w-3xl overflow-hidden rounded-2xl border border-ink/10 bg-plate">
-        <iframe
-          src={embedSrc}
-          height={EMBED_HEIGHT}
-          width="100%"
-          frameborder="0"
-          allowfullscreen
-          loading="lazy"
-          title={title}
-          style={`--embed-h:${EMBED_HEIGHT_MOBILE}px;--embed-h-lg:${EMBED_HEIGHT}px`}
-          class="block w-full h-(--embed-h) min-[816px]:h-(--embed-h-lg)"
-        ></iframe>
-      </div>
+      {''}
+      </>
     )}
 
     {gallery.length > 0 && (
