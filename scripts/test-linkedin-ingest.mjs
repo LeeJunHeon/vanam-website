@@ -141,8 +141,7 @@ eq('원문 언어', [L.detectLang('Hello world #CES2026'), L.detectLang('반암�
   eq('JSON 키 순서(기존 글과 같음) · 임베드 높이 없음(모든 글 고정값)', Object.keys(obj), ['title', 'title_ko', 'url', 'category', 'body', 'body_ko', 'excerpt', 'excerpt_ko', 'date', 'published', 'order', 'linkedinUrl']);
   eq('JSON 값', [obj.url, obj.linkedinUrl, obj.date, obj.category, obj.published, obj.order], ['https://www.linkedin.com/feed/update/urn:li:share:1/', 'https://www.linkedin.com/feed/update/urn:li:share:1/', '2026-12-16', 'linkedin', true, 0]);
   eq('스키마 통과', blogSchema.safeParse(obj).success, true);
-  eq('스키마 거부(embedHeight 범위 · embedHeightMobile 범위 · 제목 없음 · url 형식)', [blogSchema.safeParse({ ...obj, embedHeight: 2001 }).success, blogSchema.safeParse({ ...obj, embedHeightMobile: 2401 }).success, blogSchema.safeParse({ ...obj, embedHeightMobile: 299 }).success, blogSchema.safeParse({ ...obj, embedHeightMobile: 700.5 }).success, blogSchema.safeParse({ ...obj, title: undefined }).success, blogSchema.safeParse({ ...obj, url: 'nope' }).success], [false, false, false, false, false, false]);
-  eq('스키마: embedHeightMobile 2400 통과', blogSchema.safeParse({ ...obj, embedHeightMobile: 2400 }).success, true);
+  eq('스키마 거부(제목 없음 · url 형식)', [blogSchema.safeParse({ ...obj, title: undefined }).success, blogSchema.safeParse({ ...obj, url: 'nope' }).success], [false, false]);
   eq('직렬화: 2칸 들여쓰기 · 끝 줄바꿈 없음(기존 파일과 같음)', [L.serializePost({ a: 1 }), readFileSync('src/content/blog/ces-2025-day-1.json', 'utf8').endsWith('}')], ['{\n  "a": 1\n}', true]);
   eq('기존 53편 모두 스키마 통과', readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).every((f) => blogSchema.safeParse(JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8'))).success), true);
   eq('언어별 배치', [L.placeByLanguage({ srcLang: 'ko', source: '원문', translation: 'tr', titleEn: 'E', titleKo: 'K' }), L.placeByLanguage({ srcLang: 'en', source: 'src', translation: '번역', titleEn: 'E', titleKo: 'K' })],

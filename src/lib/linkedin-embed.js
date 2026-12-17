@@ -14,14 +14,15 @@
 // 높이는 모든 글에 같은 고정값 — 화면 폭에 따라 두 값 중 하나(BlogPost.astro — CSS 사용자 정의 속성 + 미디어 쿼리, JS 없음):
 //   · 데스크톱(화면 ≥ EMBED_BREAKPOINT): 틀이 최대 폭 768px(본문 칸 max-w-3xl, iframe 766px)에 도달한 상태
 //   · 모바일(화면 < EMBED_BREAKPOINT): 360px 화면(iframe 310px) 기준
-//   일반 글이 카드 안 스크롤 없이 들어가는 높이로 정했다. 그보다 긴 글은 iframe 안에서 스크롤된다(막지 않는다).
-//   특별한 글만 손으로 블로그 JSON 의 embedHeight(데스크톱)·embedHeightMobile 로 덮을 수 있다(자동으로는 넣지 않는다).
+//   일반 글(사진 1장)이 카드 안 스크롤 없이 들어가는 높이다. 그보다 긴 글(리포스트·영상·링크 카드 등)은
+//   iframe 안에서 스크롤된다(scrolling·overflow 로 막지 않는다). 글마다 높이를 따로 두지 않는다.
+//   2026-12-17 실측(공개 임베드 · collapsed=1) — 사진 1장 글 19편: iframe 766px(기준점 바로 위)·765px(바로 아래) 최대 648,
+//     360px 화면(iframe 310px) 최대 691, 310~765px 전 구간 최대 691 · 사진 여러 장 17편: 766px 608, 전 구간 최대 666.
 
-/** 데스크톱 고정 높이(px) — 일반 글 38편의 766px 폭 실측 최댓값 697(aim-photonics-session) + 24. */
-export const EMBED_DEFAULT_HEIGHT = 721;
-/** 모바일 고정 높이(px) — 일반 글 38편의 360px 화면 실측 최댓값 691 + 24.
- *  (600~815px 화면 = iframe 311~765px 구간의 일반 글 최댓값도 697 이라 이 높이 안에 들어간다) */
-export const EMBED_DEFAULT_HEIGHT_MOBILE = 715;
+/** 넓은 화면(≥ EMBED_BREAKPOINT) 고정 높이(px) — 사진 1장 글 최대 648 이 들어간다. */
+export const EMBED_HEIGHT = 680;
+/** 좁은 화면(< EMBED_BREAKPOINT) 고정 높이(px) — 사진 1장 글 최대 691(360px 화면) 이 들어간다. */
+export const EMBED_HEIGHT_MOBILE = 715;
 /** 틀 최대 폭(px, 테두리 포함) — 본문 칸(.post-body max-w-3xl)과 같다. 좁은 화면에서는 100%. */
 export const EMBED_MAX_WIDTH = 768;
 /** 데스크톱/모바일 높이가 갈리는 화면 폭(px) — 틀이 768px 에 닿는 폭 = 768 + 본문 좌우 여백(.v-wrap px-6 = 24×2).

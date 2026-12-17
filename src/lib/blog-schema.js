@@ -20,10 +20,6 @@ export const blogSchema = z.object({
   title_ko: opt(z.string()),   // 글 제목 (KO)
   url: opt(z.string().url()),  // 링크드인 등 원문 링크 (있으면 클릭 시 이동)
   linkedinUrl: opt(z.string()),// 링크드인 글 주소 — 상세 페이지 본문 아래 임베드(lib/linkedin-embed.js) · url 이 없을 때 목록 카드 링크
-  // 임베드 iframe 높이(px) — 데스크톱(화면 816px 이상). 비우면 고정값 721. 특별한 글을 손으로 조정할 때만 넣는다.
-  embedHeight: opt(z.number().int().min(300).max(2000)),
-  // 임베드 iframe 높이(px) — 모바일(화면 816px 미만). 비우면 고정값 715. 특별한 글을 손으로 조정할 때만 넣는다.
-  embedHeightMobile: opt(z.number().int().min(300).max(2400)),
   category: z.enum(['linkedin', 'agent']).default('linkedin'),  // 글 출처 — 목록 필터 칩
   body: opt(z.string()),        // 본문(마크다운) — 있으면 상세 페이지(/blog/…) 생성 + 카드가 내부로 연결(SEO 색인)
   body_ko: opt(z.string()),     // 본문 한글판 — 비우면 영문 본문 폴백

@@ -11,7 +11,7 @@ import { Image } from 'astro:assets';
 import type { ImageMetadata } from 'astro';
 import { renderBlogMarkdown } from '../../lib/blog-markdown.js';
 import { blogPath } from '../../lib/blog-path';
-import { toLinkedInEmbed, EMBED_DEFAULT_HEIGHT, EMBED_DEFAULT_HEIGHT_MOBILE } from '../../lib/linkedin-embed.js';
+import { toLinkedInEmbed, EMBED_HEIGHT, EMBED_HEIGHT_MOBILE } from '../../lib/linkedin-embed.js';
 import { jsonLdString } from '../../lib/json-ld.js';
 
 const { post } = Astro.props;
@@ -50,11 +50,9 @@ const ogImage = hero
 
 // LinkedIn 임베드 — linkedinUrl 이 있을 때만 iframe 을 렌더한다(주소 변환 규칙은 lib/linkedin-embed.js).
 //   ⚠ 공개 게시물만 렌더되며, 원본이 삭제되면 빈 iframe 이 남는다.
-//   높이: 모든 글 고정값 — 화면 폭 816px(틀이 최대 폭 768px 에 닿는 폭) 이상은 721, 그보다 좁으면 715.
-//         긴 글은 iframe 안에서 스크롤된다. 특별한 글만 embedHeight·embedHeightMobile 로 손으로 덮는다. 근거·실측은 lib/linkedin-embed.js.
+//   높이: 모든 글 같은 고정값 — 화면 폭 816px(틀이 최대 폭 768px 에 닿는 폭) 이상은 EMBED_HEIGHT(680), 그보다 좁으면 EMBED_HEIGHT_MOBILE(715).
+//         긴 글은 iframe 안에서 스크롤된다. 글마다 높이를 따로 두지 않는다. 근거·실측은 lib/linkedin-embed.js.
 const embedSrc = toLinkedInEmbed(d.linkedinUrl);
-const embedHeight = d.embedHeight ?? EMBED_DEFAULT_HEIGHT;
-const embedHeightMobile = d.embedHeightMobile ?? EMBED_DEFAULT_HEIGHT_MOBILE;
 
 // 요약(excerpt)은 ①목록 카드 미리보기 ②메타 설명 용도다.
 // 상세 페이지에서는 본문 전문이 바로 아래에 나오므로, 요약이 본문 첫머리와
@@ -121,13 +119,13 @@ const t = {
       <div class="mt-10 w-full max-w-3xl overflow-hidden rounded-2xl border border-ink/10 bg-plate">
         <iframe
           src={embedSrc}
-          height={embedHeight}
+          height={EMBED_HEIGHT}
           width="100%"
           frameborder="0"
           allowfullscreen
           loading="lazy"
           title={title}
-          style={`--embed-h:${embedHeightMobile}px;--embed-h-lg:${embedHeight}px`}
+          style={`--embed-h:${EMBED_HEIGHT_MOBILE}px;--embed-h-lg:${EMBED_HEIGHT}px`}
           class="block w-full h-(--embed-h) min-[816px]:h-(--embed-h-lg)"
         ></iframe>
       </div>
