@@ -12,7 +12,7 @@
 //     자동 게시 커밋의 빌드가 실패하고 다음 커밋에서 함께 배포돼도 잡힌다.
 //
 // ⚠ 웹훅 값은 인자로만 받고, 로그·문구·오류에 싣지 않는다. 오류 꼬리 글에 값이 섞여 있으면 지운다(scrubSecrets).
-import { WEBHOOK_HOST } from '../../src/lib/source-guard.js';
+import { WEBHOOK_HOST, SECRET_RES } from '../../src/lib/source-guard.js';
 
 /** 빌드 전용 변수 이름(Cloudflare Workers Builds → Build variables and secrets). 런타임 코드는 이 이름을 읽지 않는다. */
 export const CI_WEBHOOK_VAR = 'CI_CHAT_WEBHOOK';
@@ -83,6 +83,8 @@ export function scrubSecrets(text, secrets = []) {
   for (const v of secrets) if (v && v.length >= 8) s = s.split(v).join('[비밀값]');
   s = s.replace(new RegExp(`https?://${WEBHOOK_HOST.replace(/\./g, '\\.')}\\S*`, 'g'), '[웹훅 주소]');
   s = s.replace(/([?&](?:key|token)=)[^&\s]+/gi, '$1[비밀값]');
+  // source-guard 의 비밀값 모양(Google 새로고침 토큰·클라이언트 비밀 · Cloudflare 토큰 · 이름에 값이 붙은 모양)
+  for (const re of SECRET_RES) s = s.replace(new RegExp(re.source, 'g'), '[비밀값]');
   return s;
 }
 
@@ -100,6 +102,16 @@ export function webhookSecrets(webhook) {
     try { out.push(decodeURIComponent(v)); } catch { /* 깨진 인코딩 — 원문만 */ }
   }
   return [...new Set(out)].filter((x) => x.length >= 8).sort((a, b) => b.length - a.length);
+}
+
+/** 이름이 비밀값처럼 보이는 환경 변수(…TOKEN · …SECRET · …KEY · …PASSWORD · …WEBHOOK · …AUTH · …CREDENTIAL) */
+export const SECRET_ENV_NAME_RE = /(TOKEN|SECRET|KEY|PASSWORD|PASSWD|WEBHOOK|AUTH|CREDENTIAL|PRIVATE)/i;
+/**
+ * 빌드 환경의 비밀값 후보 — 이름이 비밀값처럼 보이는 변수의 값(8자 이상). 배포 단계(wrangler)는 CLOUDFLARE_API_TOKEN 같은 값을 가진 채 돈다.
+ * @param {Record<string, string | undefined>} env
+ */
+export function envSecrets(env) {
+  return Object.entries(env ?? {}).filter(([k, v]) => SECRET_ENV_NAME_RE.test(k) && typeof v === 'string' && v.trim().length >= 8).map(([, v]) => v.trim());
 }
 
 /**

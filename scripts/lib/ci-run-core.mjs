@@ -3,7 +3,7 @@
 //
 // 실행 규칙(npm 의 "a && b && c" 와 같게): 목록 순서대로 하나씩 · 첫 실패에서 멈춤 · 그 종료 코드를 그대로 돌려준다
 //   (신호로 죽으면 1). 알림을 보내든 못 보내든 이 결과는 바뀌지 않는다.
-import { notifyDecision, cleanWebhook, webhookSecrets, CI_WEBHOOK_VAR, errorTail, failureMessage, successMessage, unreflectedPosts, newlyPublishedPosts } from './ci-notify-lib.mjs';
+import { notifyDecision, cleanWebhook, webhookSecrets, envSecrets, CI_WEBHOOK_VAR, errorTail, failureMessage, successMessage, unreflectedPosts, newlyPublishedPosts } from './ci-notify-lib.mjs';
 import { chatThreadKey, chatRequest } from '../../src/lib/chat-thread.js';
 
 /**
@@ -39,7 +39,7 @@ export async function runPhase({ phase, steps, env, deps }) {
       notified = await safe(log, 'failure', async () => {
         const c = deps.commit();
         const live = await deps.liveRecord().catch(() => null);
-        const text = failureMessage({ phase, step, code: r.code, tail: errorTail(r.output, { secrets: webhookSecrets(webhook) }), sha: c.sha, subject: c.subject, unreflected: unreflectedPosts(live, deps.blogFiles()) });
+        const text = failureMessage({ phase, step, code: r.code, tail: errorTail(r.output, { secrets: [...webhookSecrets(webhook), ...envSecrets(env)] }), sha: c.sha, subject: c.subject, unreflected: unreflectedPosts(live, deps.blogFiles()) });
         return (await send(deps, webhook, text, c.sha)) ? 'failure' : null;
       });
     }

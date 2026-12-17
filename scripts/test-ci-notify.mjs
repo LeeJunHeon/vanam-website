@@ -57,6 +57,10 @@ const HOOK = 'https://example.invalid/v1/spaces/AAA/messages?key=KEYVALUE123&tok
   ok('꼬리: 웹훅 값·구글챗 주소·key=/token= 지움', !/KEYVALUE|TOKENVALUE|example\.invalid|googleapis/.test(leak) && leak.includes('[비밀값]'), leak);
   const parts = N.webhookSecrets(HOOK);
   ok('웹훅 조각: 주소 전체 · 쿼리 없는 주소 · key · token 값', [HOOK, HOOK.split('?')[0], 'KEYVALUE123', 'TOKENVALUE456'].every((x) => parts.includes(x)) && N.errorTail(`x TOKENVALUE456 y`, { secrets: parts }) === 'x [비밀값] y');
+  const envS = N.envSecrets({ CLOUDFLARE_API_TOKEN: 'cfapitokenvalue123', GITHUB_BLOG_TOKEN: 'ghp_abcdefgh123', PATH: '/usr/bin:/bin:/usr/local/bin', SHORT_KEY: 'abc', WORKERS_CI_BRANCH: 'main' });
+  eq('환경 비밀값: 이름이 비밀값 같은 변수의 8자 이상 값만(PATH·짧은 값 제외)', envS.sort(), ['cfapitokenvalue123', 'ghp_abcdefgh123']);
+  const pat = N.errorTail(`token cfut_${'a'.repeat(44)} and GOCSPX-${'b'.repeat(20)} and cfapitokenvalue123`, { secrets: envS });
+  ok('꼬리: 환경 비밀값 · Google·Cloudflare 비밀값 모양도 지움', !/cfut_a|GOCSPX-b|cfapitokenvalue123/.test(pat), pat);
   const tb = N.tailBuffer(10); tb.push('0123456789'); tb.push('abc');
   eq('꼬리 버퍼: 끝부분만', tb.text(), '3456789abc');
 }
