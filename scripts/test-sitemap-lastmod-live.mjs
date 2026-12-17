@@ -9,11 +9,15 @@
 //      e. 공개 기록 지문은 같은데 날짜가 lastmod 와 다름          → 실패
 //      f. 손대지 않은 기록                                      → 통과
 //   공개 기록은 파일 경로(SITEMAP_LASTMOD_LIVE_URL)로만 준다 — 네트워크를 쓰지 않는다. npm run build 뒤에 돈다.
+//   기준 기록은 저장소의 src/data/sitemap-lastmod.json 이 아니라 지금 dist 의 공개 기록(dist/client/sitemap-lastmod.json)에서 만든다
+//   (사이트맵 URL 항목의 hash·date 만 — llms 파일 항목·head 는 뺀다). 공개 기록은 빌드가 지금 dist 의 지문·lastmod 로 쓰므로
+//   "지금 dist 와 일치하는 기록"이다. 저장소 기록은 자동 게시 커밋 직후 stamp 전이라 새 글이 없다(2026-12-17 2dc5007 빌드 실패) —
+//   이 테스트가 보는 것은 예외 판정 로직(a~f)이지 저장소 기록이 최신인지가 아니다(그건 check-sitemap-lastmod 가 로컬에서 본다).
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { splitByLive } from './lib/sitemap-lastmod-lib.mjs';
+import { splitByLive, isFileKey } from './lib/sitemap-lastmod-lib.mjs';
 
 let total = 0, failed = 0;
 function eq(label, got, want) {
@@ -47,15 +51,15 @@ function eq(label, got, want) {
 // ② 실제 게이트
 const DIST = 'dist/client';
 const PUB = join(DIST, 'sitemap-lastmod.json');
-const RECORD = 'src/data/sitemap-lastmod.json';
 if (!existsSync(PUB)) {
   console.error('dist/client/sitemap-lastmod.json 이 없다 — npm run build 뒤에 실행하세요');
   process.exit(1);
 }
 const tmp = mkdtempSync(join(tmpdir(), 'vanam-lastmod-'));
 try {
-  const record = JSON.parse(readFileSync(RECORD, 'utf8'));
   const pub = JSON.parse(readFileSync(PUB, 'utf8'));
+  // 지금 dist 와 일치하는 기준 기록(저장소 기록과 무관)
+  const record = Object.fromEntries(Object.entries(pub).filter(([k]) => !isFileKey(k)).map(([k, v]) => [k, { hash: v.hash, date: v.date }]));
   // 블로그 상세 한 편 + 목록 한 곳(새 글이 생기면 함께 바뀌는 페이지)
   const POST = Object.keys(record).find((k) => /^\/blog\/[^/]+\/$/.test(k));
   const LIST = '/news/';

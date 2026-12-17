@@ -108,7 +108,12 @@ VanaM의 새롭게 개선된 웹사이트를 소개하게 되어 기쁩니다!
   eq('중복: ±3초 안(3000ms) · 밖(3001ms)', [!!L.isDuplicate({ id: '1', ts: 1_003_000 }, known), !!L.isDuplicate({ id: '1', ts: 996_999 }, known), !!L.isDuplicate({ id: '1', ts: 1_003_001 }, known)], [true, false, false]);
   const rows = readdirSync('src/content/blog').filter((f) => f.endsWith('.json')).map((f) => ({ slug: f.slice(0, -5), ...JSON.parse(readFileSync(`src/content/blog/${f}`, 'utf8')) }));
   const idx = L.indexFromRows(rows);
-  eq('기존 목록: linkedin 번호가 있는 글 52편', new Set(idx.filter((k) => k.id).map((k) => k.slug)).size, 52);
+  // 글 수는 자동 게시로 계속 늘어난다 — 고정 개수 대신 "색인의 번호 있는 글 = 파일에서 직접 센 번호 있는 글"(색인이 빠뜨리거나 더하지 않음)
+  //   + 사람이 검수한 기준 글 52편(번호 있음) 이상. 번호는 url·linkedinUrl 의 urn:li:(share|ugcPost|activity):숫자 를 정규식으로 따로 센다.
+  const withUrn = rows.filter((r) => [r.url, r.linkedinUrl].some((u) => /urn:li:(?:share|ugcPost|activity):\d+/.test(String(u ?? '')))).map((r) => r.slug).sort();
+  const idxSlugs = [...new Set(idx.filter((k) => k.id).map((k) => k.slug))].sort();
+  eq('기존 목록: linkedin 번호가 있는 글 = 파일에서 센 글(색인 누락·추가 없음)', idxSlugs, withUrn);
+  eq('기존 목록: 번호 있는 글이 기준 52편 이상', idxSlugs.length >= 52, true);
   eq('기존 목록: share 로 온 같은 글(시각 1초 차)도 중복', !!L.isDuplicate({ id: '7460128869891608577', ts: 1778633326000 }, idx), true);
 }
 // little text
