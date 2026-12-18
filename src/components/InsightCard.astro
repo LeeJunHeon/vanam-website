@@ -6,6 +6,7 @@
 // 카드마다 다른 것만 prop·슬롯으로 받는다:
 //   · icon 슬롯 + iconClass — 칸 안의 내용과 칸의 색(뉴스: 액센트 칸 · 블로그: 중립 칸 bg-canvas — LinkedIn 로고 브랜드 정책)
 //   · title 슬롯 · meta 슬롯(둘째 줄) · srNote(화살표 뒤 화면 낭독기용 문구 — 예: 새 창에서 열림)
+//   · summary(prop) + summary 슬롯 — 셋째 줄 요약 문단(뉴스만 쓴다). sm 미만 화면에서는 4줄 말줄임
 //   · arrow — 'external'(↗ 새 탭 원문) | 'internal'(→ 상세 페이지) | null(링크 없음)
 //   · 태그 — 뉴스는 <a> 안 span 들, 블로그는 제목이 h2 라 감싸는 칸을 div 로(h2 는 span 안에 둘 수 없다)
 // ⚠ 뉴스 카드의 출력 HTML 이 이 컴포넌트를 쓰기 전과 같아야 한다 — class 문자열·속성 순서를 바꾸지 말 것.
@@ -31,6 +32,8 @@ interface Props {
   meta?: boolean;
   /** 둘째 줄 한 줄 말줄임(블로그 요약) */
   metaClamp?: boolean;
+  /** 셋째 줄(요약 문단)을 그릴지 — 뉴스 요약. 좁은 화면(sm 미만)에서는 4줄까지만 보인다(글자는 HTML 에 전부 있다) */
+  summary?: boolean;
   arrow?: 'external' | 'internal' | null;
   /** 화살표 뒤 화면 낭독기용 문구(sr-only) */
   srNote?: string;
@@ -39,7 +42,7 @@ interface Props {
 const {
   href, target, rel, class: extra, iconClass, iconHidden = true,
   boxTag: Box = 'span', titleTag: Title = 'span', metaTag: Meta = 'span',
-  textClass = 'flex-1', meta = true, metaClamp = false, arrow = 'external', srNote, ...rest
+  textClass = 'flex-1', meta = true, metaClamp = false, summary = false, arrow = 'external', srNote, ...rest
 } = Astro.props;
 const Tag = href ? 'a' : 'div';
 const cardClass = [extra, 'v-reveal group flex items-start gap-5 v-card p-6 transition hover:border-accent/40 hover:bg-ink/[0.05]'].filter(Boolean).join(' ');
@@ -54,7 +57,9 @@ const cardClass = [extra, 'v-reveal group flex items-start gap-5 v-card p-6 tran
       <Meta class={`mt-1.5 ${metaClamp ? 'line-clamp-1' : 'block'} text-xs text-ink/45`}>
         <slot name="meta" />
       </Meta>
-    )}{' '}
+    )}{' '}{summary && (
+      <Box class="mt-2.5 line-clamp-4 text-sm leading-relaxed text-ink/60 sm:line-clamp-none"><slot name="summary" /></Box>
+    )}
   </Box>
   {arrow && (
     <svg class="mt-1 h-5 w-5 shrink-0 text-ink/30 transition group-hover:text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{arrow === 'internal' ? <path d="M5 12h14M13 6l6 6-6 6" /> : <path d="M7 17 17 7M7 7h10v10"/>}</svg>

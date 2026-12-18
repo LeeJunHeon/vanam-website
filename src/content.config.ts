@@ -37,6 +37,8 @@ const news = defineCollection({
     date: opt(z.coerce.date()),    // 게재일 — 소스에 없음, 없어도 통과
     outlet: opt(z.string()),       // 매체명 (※ 신규 수집 예정)
     thumbnail: opt(z.string()),
+    summary: opt(z.string()),      // 요약(한국어) — 우리 말로 쓴 2~3문장. 기사 문장을 옮기지 않는다
+    summary_en: opt(z.string()),   // 요약(영어) — EN 페이지에 표시
     order: z.number().default(0),
   }),
 });

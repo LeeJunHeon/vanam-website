@@ -13,11 +13,17 @@ const site = siteData[locale] ?? siteData.en;
 const copy = site.news;
 const title = copy.metaTitle;
 const description = copy.metaDescription;
-// 최신 기사가 위로 오도록 order 내림차순 정렬.
-// (order 는 엑셀 Press Release List 행 순서 = 오래된→최신이므로, 내림차순이면 최신이 맨 위)
-const news = (await getCollection('news')).sort((a, b) => b.data.order - a.data.order);
+// 최신 기사가 위로 — 게재일 내림차순, 게재일이 같으면 order 가 큰 것이 위.
+// (기사를 추가할 때 order 를 다시 매기지 않아도 날짜 자리에 들어간다. 게재일이 없는 항목은 맨 아래)
+const news = (await getCollection('news')).sort((a, b) => {
+  const da = a.data.date?.valueOf() ?? 0;
+  const db = b.data.date?.valueOf() ?? 0;
+  return db - da || b.data.order - a.data.order;
+});
 // 제목: EN 페이지는 영문(title_en, 없으면 title), KO 페이지는 원문(title)
 const newsTitle = (n) => (locale === 'ko' ? n.data.title : (n.data.title_en ?? n.data.title));
+// 요약: 우리 말로 쓴 2~3문장(기사 문장을 옮기지 않는다). KO 페이지는 summary, EN 페이지는 summary_en — 없으면 요약 줄을 그리지 않는다
+const newsSummary = (n) => (locale === 'ko' ? n.data.summary : n.data.summary_en) ?? '';
 
 // ── Blog 섹션 (0167 통합) — 구 Blog.astro 의 로직·마크업 원문 이식 ──
 const isKo = locale === 'ko';
@@ -102,10 +108,11 @@ const fmtDate = (d) =>
       {news.map((n) => (
         <InsightCard href={n.data.url} target="_blank" rel="noopener noreferrer"
           iconClass="border border-accent/25 bg-accent/[0.08] text-accent transition group-hover:border-accent/50 group-hover:bg-accent/[0.14]"
-          meta={!!(n.data.outlet || n.data.date)} srNote={bt.newTabNote}>
+          meta={!!(n.data.outlet || n.data.date)} summary={!!newsSummary(n)} srNote={bt.newTabNote}>
           <svg slot="icon" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0V6" /><path d="M18 14h-8M15 18h-5M10 6h8v4h-8z" /></svg>
           <BrandGuard slot="title" text={newsTitle(n)} />
           <Fragment slot="meta">{n.data.outlet}{n.data.outlet && n.data.date && ' · '}{n.data.date && fmtDate(n.data.date)}</Fragment>
+          <BrandGuard slot="summary" text={newsSummary(n)} />
         </InsightCard>
       ))}
     </div>
