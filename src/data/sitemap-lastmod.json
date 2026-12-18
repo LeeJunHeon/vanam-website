@@ -262,7 +262,7 @@
   "/materials/m55/": { "hash": "f07a2e57f06191a9c0033d32be5c5f58917431064199b66f200c11807fada77b", "date": "2026-12-04" },
   "/materials/m56/": { "hash": "404ad5b75e607b32a2c77cb5e481a69db9264167f07b246cd359b539d7aaacbc", "date": "2026-11-05" },
   "/materials/m57/": { "hash": "e95104531f563ffa626ff434b3de2e5f8eff58ff52ebb8db0230666011a866a3", "date": "2026-11-05" },
-  "/news/": { "hash": "e700868d2208f2c553e1c72ab86eca1bb05fbebf571cab8f88256928415a8659", "date": "2026-12-18" },
+  "/news/": { "hash": "551c104d6d9922c47b79aaa5b5636101323237484e49eac245eb1df55b53b21c", "date": "2026-12-18" },
   "/privacy/": { "hash": "d42047608fffc5690a699b27efaac23e35b362e6de82d1af59e5fe358f4457f6", "date": "2026-10-12" },
   "/product/": { "hash": "f421aad78eeb565a527008391f2b1e55a418eea7fd37376c0377b857d5b79b60", "date": "2026-11-09" },
   "/product/thin-film/": { "hash": "f97cda3debdf42aab623c8a01027011bdbc7734504063997396f4a763808fbbf", "date": "2026-12-10" },
